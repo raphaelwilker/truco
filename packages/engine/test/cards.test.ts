@@ -1,0 +1,70 @@
+import { describe, expect, it } from 'vitest';
+import { MANILHA_BASE, RANK_ORDER, TOP_STRENGTH, cardStrength, createDeck, manilhaFor, mulberry32, shuffle } from '../src/index';
+import type { Card } from '../src/index';
+
+const key = (c: Card) => `${c.rank}${c.suit}`;
+
+describe('createDeck', () => {
+  it('has 24 unique cards with no 4, 5, 6, 7, 8, 9 or 10', () => {
+    const deck = createDeck();
+    expect(deck).toHaveLength(24);
+    expect(new Set(deck.map(key)).size).toBe(24);
+    for (const c of deck) expect(['4', '5', '6', '7', '8', '9', '10']).not.toContain(c.rank);
+    expect([...new Set(deck.map((c) => c.rank))]).toEqual([...RANK_ORDER]);
+  });
+});
+
+describe('manilhaFor', () => {
+  it('returns the rank after the vira', () => {
+    expect(manilhaFor({ rank: '3', suit: 'clubs' })).toBe('Q');
+    expect(manilhaFor({ rank: 'Q', suit: 'hearts' })).toBe('J');
+    expect(manilhaFor({ rank: 'J', suit: 'hearts' })).toBe('K');
+    expect(manilhaFor({ rank: 'K', suit: 'hearts' })).toBe('A');
+    expect(manilhaFor({ rank: 'A', suit: 'hearts' })).toBe('2');
+    expect(manilhaFor({ rank: '2', suit: 'hearts' })).toBe('3');
+  });
+});
+
+describe('cardStrength', () => {
+  const s = (rank: Card['rank'], suit: Card['suit']) => cardStrength({ rank, suit }, 'K');
+  it('manilha beats everything, ordered by suit', () => {
+    expect(s('K', 'diamonds')).toBeGreaterThan(s('3', 'clubs'));
+    expect(s('K', 'clubs')).toBeGreaterThan(s('K', 'hearts'));
+    expect(s('K', 'hearts')).toBeGreaterThan(s('K', 'spades'));
+    expect(s('K', 'spades')).toBeGreaterThan(s('K', 'diamonds'));
+  });
+  it('orders ordinary cards Q < J < K < A < 2 < 3', () => {
+    expect([...RANK_ORDER]).toEqual(['Q', 'J', 'K', 'A', '2', '3']);
+    // use a manilha that is not in the list being compared: vira 3 -> manilha Q is handled in the next test
+    const ordinary = (['J', 'K', 'A', '2', '3'] as const).map((r) => cardStrength({ rank: r, suit: 'clubs' }, 'Q'));
+    expect([...ordinary].sort((x, y) => x - y)).toEqual(ordinary);
+    expect(new Set(ordinary).size).toBe(5);
+    expect(cardStrength({ rank: 'Q', suit: 'clubs' }, 'J')).toBeLessThan(cardStrength({ rank: 'J', suit: 'clubs' }, 'K'));
+  });
+  it('vira 3 wraps: the manilha Q beats a 3', () => {
+    const m = manilhaFor({ rank: '3', suit: 'spades' });
+    expect(cardStrength({ rank: 'Q', suit: 'diamonds' }, m)).toBeGreaterThan(cardStrength({ rank: '3', suit: 'clubs' }, m));
+  });
+  it('ordinary cards are 0..5, manilhas 6..9', () => {
+    expect(MANILHA_BASE).toBe(6);
+    expect(TOP_STRENGTH).toBe(5);
+    expect(s('Q', 'clubs')).toBe(0);
+    expect(s('3', 'clubs')).toBe(5);
+    expect(s('K', 'diamonds')).toBe(6);
+    expect(s('K', 'clubs')).toBe(9);
+  });
+});
+
+describe('shuffle', () => {
+  const deck = createDeck();
+  it('is deterministic per seed and differs across seeds', () => {
+    expect(shuffle(deck, mulberry32(1))).toEqual(shuffle(deck, mulberry32(1)));
+    expect(shuffle(deck, mulberry32(1))).not.toEqual(shuffle(deck, mulberry32(2)));
+  });
+  it('keeps the same cards and does not mutate input', () => {
+    const copy = deck.map((c) => ({ ...c }));
+    const out = shuffle(deck, mulberry32(7));
+    expect(deck).toEqual(copy);
+    expect(out.map(key).sort()).toEqual(deck.map(key).sort());
+  });
+});

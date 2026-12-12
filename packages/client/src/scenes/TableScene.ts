@@ -1,0 +1,264 @@
+import Phaser from 'phaser';
+import type { Action, PlayerView, Seat, Team } from '@truco/engine';
+import { matchesView } from '../displayState';
+import { EventQueue } from '../eventQueue';
+import { betDialogModel, elevenDialogModel } from '../dialogModel';
+import { FOLD_CONFIRM_MS, clickableSlots, correrAction, legalActionForSlot, pressCorrer, trucoAction } from '../inputMapping';
+import { badgePosition, handCardPositions } from '../layout';
+import { isFastMode, newMatchSeed } from '../session';
+import { LocalTransport } from '../localTransport';
+import type { GameTransport } from '../transport';
+import { ActionButtons } from '../ui/ActionButtons';
+import { BetDialog, ElevenDialog } from '../ui/dialogs';
+import { HandView } from '../ui/HandView';
+import { Hud } from '../ui/Hud';
+import { SeatBadge } from '../ui/SeatBadge';
+import { TableBackground } from '../ui/TableBackground';
+import { TableContext } from '../ui/TableContext';
+import { playEvent, zeroDurations } from '../ui/animations';
+import { MusicPlayer } from '../ui/MusicPlayer';
+import { applySoundSetting } from '../ui/sfx';
+import { isTensionMoment } from '../ui/tension';
+import { nextStakeLabel } from '../ui/stakeLabel';
+import { makeText } from '../ui/text';
+
+const SEATS: Seat[] = [0, 1, 2, 3];
+
+/** Dev-only `?score=11-5` starts the match with those scores (11-11 gives an iron hand). */
+function initialScoresFromUrl(): [number, number] | undefined {
+  if (!import.meta.env.DEV) return undefined;
+  const m = /^(\d{1,2})-(\d{1,2})$/.exec(new URLSearchParams(window.location.search).get('score') ?? '');
+  if (!m) return undefined;
+  const a = Math.min(11, Number(m[1]));
+  const b = Math.min(11, Number(m[2]));
+  return [a, b];
+}
+
+export class TableScene extends Phaser.Scene {
+  private transport!: GameTransport;
+  private ctx!: TableContext;
+  private music!: MusicPlayer;
+  private buttons!: ActionButtons;
+  private armedView: PlayerView | null = null;
+  private foldTimer: Phaser.Time.TimerEvent | null = null;
+  private betDialog!: BetDialog;
+  private elevenDialog!: ElevenDialog;
+  private queue = new EventQueue();
+  private latest: PlayerView | null = null;
+  /** Set when an action was sent; cleared by the next update, so a double click sends once. */
+  private awaitingUpdate = false;
+  private sentLog: Action[] = [];
+  private ending = false;
+  /** Debug only: how many `handStarted` events this scene received. */
+  private handsStarted = 0;
+
+  constructor() {
+    super('Table');
+  }
+
+  create(data?: { seed?: number }): void {
+    const fast = isFastMode();
+    if (fast) zeroDurations();
+    this.queue = new EventQueue();
+    this.latest = null;
+    this.awaitingUpdate = false;
+    this.ending = false;
+    this.handsStarted = 0;
+    this.sentLog = [];
+    this.resetFoldState();
+    new TableBackground(this);
+    const hands = new Map<Seat, HandView>();
+    const badges = new Map<Seat, SeatBadge>();
+    for (const seat of SEATS) {
+      const p = badgePosition(seat);
+      badges.set(seat, new SeatBadge(this, seat, p.x, p.y));
+      hands.set(seat, new HandView(this, seat));
+    }
+    const hud = new Hud(this);
+    this.ctx = new TableContext(this, hands, hud, badges);
+    this.buttons = new ActionButtons(this);
+    hands.get(0)!.onSlotClick = (slot) => this.onSlotClick(slot);
+    this.buttons.onTruco = () => this.sendFromView(trucoAction);
+    this.buttons.onRun = () => this.onCorrer();
+    this.betDialog = new BetDialog(this);
+    this.elevenDialog = new ElevenDialog(this);
+    this.betDialog.onChoose = (a) => this.sendDialogAction(a);
+    this.elevenDialog.onChoose = (a) => this.sendDialogAction(a);
+    this.queue.onIdle(() => this.settle());
+    applySoundSetting(this);
+    this.music = new MusicPlayer(this);
+    this.music.setMood('calm');
+
+    this.transport = new LocalTransport({
+      seed: data?.seed ?? newMatchSeed(),
+      initialScores: initialScoresFromUrl(),
+      ...(fast ? { botDelayMs: 0, nextHandDelayMs: 0 } : {}),
+    });
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.teardown());
+    this.transport.onUpdate((u) => {
+      if (this.ending) return;
+      this.handsStarted += u.events.filter((e) => e.type === 'handStarted').length;
+      this.latest = u.view;
+      this.awaitingUpdate = false;
+      // Events drive the screen one by one; the view only gates input and reconciles at idle.
+      for (const e of u.events) {
+        this.queue.enqueue(async () => {
+          await playEvent(this, e, this.ctx);
+          this.syncMusic();
+        });
+      }
+      if (!this.queue.busy) this.settle();
+      else this.refreshInput();
+    });
+    if (import.meta.env.DEV) {
+      this.exposeDebug();
+      (window as unknown as { __trucoScene: string }).__trucoScene = 'Table';
+    }
+    this.transport.start();
+  }
+
+  /** Queue is idle: make sure the screen agrees with the latest view, then re-evaluate input. */
+  private settle(): void {
+    const view = this.latest;
+    if (!view) return;
+    if (!matchesView(this.ctx.display, view)) this.ctx.rebuild(view);
+    this.syncMusic();
+    this.refreshInput();
+    if (view.phase === 'matchOver' && view.winner !== null) this.goToEnd(view.winner, view.scores);
+  }
+
+  /** The match is over and the event queue is idle: show the final table briefly, then the end scene. */
+  private goToEnd(winner: Team, scores: [number, number]): void {
+    if (this.ending) return;
+    this.ending = true;
+    this.transport.stop();
+    const go = (): void => {
+      this.scene.start('End', { winner, scores });
+    };
+    if (isFastMode()) go();
+    else this.time.delayedCall(1400, go);
+  }
+
+  /** Tense music at decisive moments (12-point hand, a team that could reach 12, a team at 9+), calm otherwise. */
+  private syncMusic(): void {
+    this.music.setMood(isTensionMoment(this.ctx.display) ? 'tense' : 'calm');
+  }
+
+  /** Scene shutdown: nothing from this match may outlive it. */
+  private teardown(): void {
+    this.music.stop();
+    this.resetFoldState();
+    this.ending = true;
+    this.transport.stop();
+    this.time.removeAllEvents();
+    this.tweens.killAll();
+  }
+
+  private inputEnabled(): boolean {
+    return this.latest !== null && !this.ending && !this.queue.busy && !this.awaitingUpdate;
+  }
+
+  private refreshInput(): void {
+    const view = this.latest;
+    const on = view !== null && this.inputEnabled();
+    if (this.foldArmed && (!on || view !== this.armedView)) this.disarmFold();
+    this.ctx.hands.get(0)!.setClickable(on && view ? clickableSlots(view) : []);
+    this.buttons.setEnabled(on && !!view && !!trucoAction(view), on && !!view && !!correrAction(view));
+    if (view) this.buttons.setTrucoLabel(nextStakeLabel(view.stake));
+    // Dialogs exist only while input is allowed and the view's legal actions ask for an answer.
+    this.betDialog.sync(on && view ? betDialogModel(view) : null);
+    this.elevenDialog.sync(on && view ? elevenDialogModel(view) : null);
+  }
+
+  /** A dialog button was clicked: send its (legal) action once. */
+  private sendDialogAction(action: Action): void {
+    if (!this.inputEnabled() || !this.latest) return;
+    const key = JSON.stringify(action);
+    if (this.latest.legal.some((a) => JSON.stringify(a) === key)) this.send(action);
+  }
+
+  private onSlotClick(slot: number): void {
+    if (!this.inputEnabled() || !this.latest) return;
+    const action = legalActionForSlot(this.latest, slot);
+    if (action) this.send(action);
+  }
+
+  /** CORRER: declining a bet sends at once; the individual fold needs a second click within FOLD_CONFIRM_MS. */
+  private onCorrer(): void {
+    if (!this.inputEnabled() || !this.latest) return;
+    const press = pressCorrer(this.latest, this.foldArmed);
+    if (press.send) {
+      this.disarmFold();
+      this.send(press.send);
+    } else if (press.armed) {
+      this.armFold();
+    }
+  }
+
+  /** The individual fold awaits its confirming click (the view it was armed on is remembered). */
+  private get foldArmed(): boolean {
+    return this.armedView !== null;
+  }
+
+  private armFold(): void {
+    this.disarmFold();
+    this.armedView = this.latest;
+    this.foldTimer = this.time.delayedCall(FOLD_CONFIRM_MS, () => this.disarmFold());
+    this.buttons.setRunConfirming(true);
+  }
+
+  /** Drops any armed confirmation without touching the buttons (they may not exist yet in create, or are being torn down). */
+  private resetFoldState(): void {
+    this.foldTimer?.remove(false);
+    this.foldTimer = null;
+    this.armedView = null;
+  }
+
+  private disarmFold(): void {
+    this.resetFoldState();
+    this.buttons.setRunConfirming(false);
+  }
+
+  private sendFromView(pick: (v: PlayerView) => Action | null): void {
+    if (!this.inputEnabled() || !this.latest) return;
+    const action = pick(this.latest);
+    if (action) this.send(action);
+  }
+
+  private send(action: Action): void {
+    this.awaitingUpdate = true;
+    this.sentLog.push(action);
+    this.refreshInput();
+    try {
+      this.transport.send(action);
+    } catch (err) {
+      // Never leave input locked if the transport fails.
+      this.awaitingUpdate = false;
+      this.refreshInput();
+      console.error('send failed', err);
+    }
+  }
+
+  /** Read-only hooks for browser tests (Playwright). */
+  private exposeDebug(): void {
+    (window as unknown as { __truco: unknown }).__truco = {
+      view: () => this.latest,
+      display: () => this.ctx.display,
+      busy: () => this.queue.busy,
+      sent: () => this.sentLog,
+      tableSprites: () => this.ctx.tableSprites.map((t) => ({ seat: t.seat, x: t.image.x, y: t.image.y, angle: t.image.angle })),
+      slow: (f: number) => {
+        this.tweens.timeScale = f;
+        this.time.timeScale = f;
+      },
+      dialogs: () => ({ bet: this.betDialog.visible, eleven: this.elevenDialog.visible }),
+      dialogButtons: () => [...this.betDialog.buttonPoints(), ...this.elevenDialog.buttonPoints()],
+      handSlots: () => handCardPositions(0, this.latest?.handSizes[0] ?? 0).map((p) => ({ x: p.x, y: p.y })),
+      hudScores: () => this.ctx.hud.scoreTexts(),
+      handsStarted: () => this.handsStarted,
+      help: () => this.ctx.hud.help.visible,
+      runLabel: () => this.buttons.runLabel(),
+      clickSlot: (slot: number) => this.onSlotClick(slot),
+    };
+  }
+}
