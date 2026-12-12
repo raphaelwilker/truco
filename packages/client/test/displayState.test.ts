@@ -17,7 +17,7 @@ function view(over: Partial<PlayerView> = {}): PlayerView {
   return {
     seat: 0, phase: 'inHand', scores: [2, 5], special: 'none', vira: c('3', 'hearts'), manilha: 'Q', turn: 0,
     hands: [[c('Q', 'spades'), c('J', 'spades'), c('J', 'diamonds')], null, null, null],
-    handSizes: [3, 3, 3, 3], table: [], trickResults: [], stake: 1, pendingBet: null, legal: [], winner: null, folded: [false, false, false, false],
+    handSizes: [3, 3, 3, 3], table: [], trickResults: [], stake: 1, pendingBet: null, legal: [], winner: null,
     ...over,
   };
 }
@@ -98,36 +98,5 @@ describe('displayState', () => {
     s = applyEvent(s, { type: 'betRequested', seat: 1, stake: 3 });
     expect(matchesView(s, view({ pendingBet: pb }))).toBe(true);
     expect(fromView(view({ pendingBet: pb })).proposed).toBe(3);
-  });
-});
-
-describe('displayState: folded', () => {
-  const dealt = applyEvent(emptyDisplay(), started);
-
-  it('an opponent folding empties their hidden hand and flags the seat', () => {
-    const s = applyEvent(dealt, { type: 'folded', seat: 1 });
-    expect(s.hands[1]).toEqual({ cards: null, size: 0 });
-    expect(s.folded).toEqual([false, true, false, false]);
-    expect(matchesView(s, view({ handSizes: [3, 0, 3, 3], folded: [false, true, false, false] }))).toBe(true);
-  });
-
-  it('our own fold leaves an empty visible hand, consistent with the view', () => {
-    const s = applyEvent(dealt, { type: 'folded', seat: 0 });
-    expect(s.hands[0]).toEqual({ cards: [], size: 0 });
-    const v = view({ hands: [[], null, null, null], handSizes: [0, 3, 3, 3], folded: [true, false, false, false] });
-    expect(matchesView(s, v)).toBe(true);
-    expect(fromView(v).folded).toEqual([true, false, false, false]);
-  });
-
-  it('disagrees with a view that has not folded the seat, and handStarted clears the flags', () => {
-    const s = applyEvent(dealt, { type: 'folded', seat: 2 });
-    expect(matchesView(s, view())).toBe(false);
-    expect(applyEvent(s, started).folded).toEqual([false, false, false, false]);
-  });
-
-  it('keeps cards already on the table when the seat folds', () => {
-    let s = applyEvent(dealt, { type: 'cardPlayed', seat: 0, card: c('J', 'spades') });
-    s = applyEvent(s, { type: 'folded', seat: 0 });
-    expect(s.table).toHaveLength(1);
   });
 });

@@ -1,0 +1,16 @@
+TRUCO - Fase 1 (jogo local contra bots)
+
+OPCAO A - jogar a versao ja compilada (precisa so de Python 3 ou Node):
+  cd packages/client/dist
+  python3 -m http.server 8080        (ou: npx serve -l 8080 .)
+  abra http://localhost:8080 no navegador
+  (nao funciona abrindo o index.html direto por duplo clique)
+
+OPCAO B - rodar a partir do codigo (precisa de Node 18+):
+  npm install
+  npm run dev -w @truco/client
+  abra o endereco mostrado (normalmente http://localhost:5173)
+
+Testes: npm test --workspaces
+Parametros de URL uteis: ?seed=42  ?fast=1  ?autostart=1
+Mais detalhes no README.md.

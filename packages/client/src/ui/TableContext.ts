@@ -34,11 +34,6 @@ export class TableContext {
     }
   }
 
-  /** Dims the badges of the seats that left the hand. */
-  renderFolded(): void {
-    for (const [seat, badge] of this.badges) badge.setFolded(this.display.folded[seat] ?? false);
-  }
-
   clearHands(): void {
     for (const hv of this.hands.values()) hv.update(null, 0);
   }
@@ -102,7 +97,6 @@ export class TableContext {
   rebuild(view: PlayerView): void {
     this.display = fromView(view);
     this.renderHands();
-    this.renderFolded();
     this.renderCentre();
     this.renderHud();
     this.renderTable();

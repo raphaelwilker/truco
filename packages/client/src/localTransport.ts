@@ -105,10 +105,6 @@ export class LocalTransport implements GameTransport {
     return team === this.humanSeat % 2;
   }
 
-  private humanFolded(): boolean {
-    return this.state.hand?.folded[this.humanSeat] ?? false;
-  }
-
   /** Works out the next bot (or automatic nextHand) step, if any, and schedules it. */
   private schedule(): void {
     this.clearTimer();
@@ -123,9 +119,8 @@ export class LocalTransport implements GameTransport {
     if (s.phase === 'elevenDecision') team = s.elevenTeam;
     else if (s.hand?.pendingBet) team = s.hand.pendingBet.toTeam;
     if (team !== null) {
-      // The human answers for their own team unless they have folded; then the partner (a bot) does.
-      if (this.isHumanTeam(team) && !this.humanFolded()) return;
-      seats = SEATS.filter((x) => x % 2 === team && x !== this.humanSeat);
+      if (this.isHumanTeam(team)) return;
+      seats = SEATS.filter((x) => x % 2 === team);
     } else {
       const turn = s.hand?.turn;
       if (turn === undefined || turn === this.humanSeat || s.hand?.result.status !== 'pending') return;

@@ -4,7 +4,7 @@ Origem: revisões finais da Fase 1 (code review e clean-code). Nada aqui bloquei
 
 ## Obrigatórias antes de ligar o servidor
 - **Sorteio previsível:** `dealHand`/`startHand` derivam o baralho de uma semente de 32 bits (`seed + handNumber`). Injetar um `Rng` ou um baralho já embaralhado; o servidor usa aleatoriedade criptográfica, os testes seguem com semente.
-- **Validação de entrada no servidor:** checar o formato das ações em tempo de execução; amarrar o assento ao socket (hoje `decideEleven` não valida `action.seat`); `nextHand` é do servidor, nunca do jogador; `fold` também precisa ser validado no servidor (assento do socket, mão normal, sem aposta pendente, uma vez por mão) e seu evento `folded` nunca leva cartas.
+- **Validação de entrada no servidor:** checar o formato das ações em tempo de execução; amarrar o assento ao socket (hoje `decideEleven` não valida `action.seat`); `nextHand` é do servidor, nunca do jogador.
 - **Resposta a toda ação enviada:** `GameTransport.send` precisa de ack/rejeição, senão a interface trava (`awaitingUpdate`). Trocar a comparação `JSON.stringify` com `view.legal` por `isLegal`/`sameAction` exportado pelo motor.
 - **Perspectiva de assento:** a interface assume humano = assento 0 e dupla 0 (TableScene, HandView, animations, EndScene, SeatBadge, layout). Criar `screenSeat(seat, viewerSeat)` e tirar "nossa dupla" de `view.seat % 2`.
 - **Dupla da mão de onze em um só lugar:** hoje é calculada em `match.ts` e de novo em `filterEvent`; pôr `elevenTeam` no evento `handStarted`.

@@ -12,8 +12,6 @@ export interface DisplayHand {
  */
 export interface DisplayState {
   hands: DisplayHand[];
-  /** Seats that left the current hand (their badge shows "Correu"). */
-  folded: boolean[];
   vira: Card | null;
   scores: [number, number];
   stake: Stake;
@@ -25,12 +23,9 @@ export interface DisplayState {
 
 const sameCard = (a: Card, b: Card): boolean => a.rank === b.rank && a.suit === b.suit;
 
-const noneFolded = (): boolean[] => [false, false, false, false];
-
 export function emptyDisplay(): DisplayState {
   return {
     hands: [0, 1, 2, 3].map(() => ({ cards: null, size: 0 })),
-    folded: noneFolded(),
     vira: null,
     scores: [0, 0],
     stake: 1,
@@ -53,7 +48,6 @@ export function applyEvent(s: DisplayState, e: GameEvent): DisplayState {
     case 'handStarted':
       return {
         hands: e.hands.map((h) => ({ cards: h ? h.map((c) => ({ ...c })) : null, size: h ? h.length : 3 })),
-        folded: noneFolded(),
         vira: { ...e.vira },
         scores: [e.scores[0], e.scores[1]],
         stake: 1,
@@ -66,13 +60,6 @@ export function applyEvent(s: DisplayState, e: GameEvent): DisplayState {
         ...s,
         hands: s.hands.map((h, seat) => (seat === e.seat ? removeFromHand(h, e.card) : h)),
         table: [...s.table, { seat: e.seat, card: { ...e.card } }],
-      };
-    case 'folded':
-      // The runner's cards leave the screen without being revealed: an empty hand, whatever was visible before.
-      return {
-        ...s,
-        hands: s.hands.map((h, seat) => (seat === e.seat ? { cards: h.cards ? [] : null, size: 0 } : h)),
-        folded: s.folded.map((f, seat) => f || seat === e.seat),
       };
     case 'trickEnded':
       return {
@@ -103,7 +90,6 @@ export function fromView(view: PlayerView): DisplayState {
       const cards = view.hands[seat] ?? null;
       return { cards: cards ? cards.map((c) => ({ ...c })) : null, size: cards ? cards.length : (view.handSizes[seat] ?? 0) };
     }),
-    folded: [0, 1, 2, 3].map((seat) => view.folded[seat] ?? false),
     vira: view.vira ? { ...view.vira } : null,
     scores: [view.scores[0], view.scores[1]],
     stake: inPlay(view) ? view.stake : 1,
@@ -118,7 +104,6 @@ export function matchesView(s: DisplayState, view: PlayerView): boolean {
   if (s.scores[0] !== view.scores[0] || s.scores[1] !== view.scores[1]) return false;
   if (JSON.stringify(s.trickResults) !== JSON.stringify(view.trickResults)) return false;
   for (let seat = 0; seat < 4; seat++) {
-    if (s.folded[seat] !== (view.folded[seat] ?? false)) return false;
     const mine = s.hands[seat]!;
     const theirs = view.hands[seat] ?? null;
     const size = theirs ? theirs.length : (view.handSizes[seat] ?? 0);

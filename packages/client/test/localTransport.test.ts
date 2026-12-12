@@ -4,9 +4,6 @@ import { LocalTransport } from '../src/localTransport';
 
 type Update = { view: PlayerView; events: GameEvent[] };
 
-/** The first legal action that plays on: neither a fold nor the hand-over `nextHand`. */
-const nonFoldAction = (view: PlayerView) => view.legal.find((a) => a.type !== 'nextHand' && a.type !== 'fold');
-
 beforeEach(() => {
   vi.useFakeTimers();
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -56,7 +53,7 @@ describe('LocalTransport', () => {
     for (let i = 0; i < 5000 && last !== null; i++) {
       const view: PlayerView = last;
       if (view.phase === 'matchOver') break;
-      const action = nonFoldAction(view);
+      const action = view.legal.find((a) => a.type !== 'nextHand');
       if (action) t.send(action);
       else vi.runOnlyPendingTimers();
     }
@@ -75,7 +72,7 @@ describe('LocalTransport', () => {
     expect((last as unknown as PlayerView).special).toBe('iron');
     for (let i = 0; i < 100 && (last as unknown as PlayerView).phase !== 'matchOver'; i++) {
       const view = last as unknown as PlayerView;
-      const action = nonFoldAction(view);
+      const action = view.legal.find((a) => a.type !== 'nextHand');
       if (action) t.send(action);
       else vi.runOnlyPendingTimers();
     }
@@ -96,7 +93,7 @@ describe('LocalTransport', () => {
     for (let i = 0; i < 5000 && last !== null; i++) {
       const view: PlayerView = last;
       if (view.phase === 'matchOver') break;
-      const action = nonFoldAction(view);
+      const action = view.legal.find((a) => a.type !== 'nextHand');
       if (action) expect(() => t.send(action)).not.toThrow();
       else expect(() => vi.runOnlyPendingTimers()).not.toThrow();
     }
@@ -119,47 +116,5 @@ describe('LocalTransport', () => {
     vi.advanceTimersByTime(10000);
     if (play) t.send(play);
     expect(updates).toHaveLength(delivered);
-  });
-
-  it('a human who folds is a spectator: bots finish the hand, the next one is dealt, and no card of theirs leaks', () => {
-    const t = new LocalTransport({ seed: 5, botDelayMs: 0, nextHandDelayMs: 0 });
-    const updates: Update[] = [];
-    t.onUpdate((u) => updates.push(u));
-    t.start();
-    const own = updates[0]!.view.hands[0]!;
-    const fold = updates[0]!.view.legal.find((a) => a.type === 'fold');
-    expect(fold).toEqual({ type: 'fold', seat: 0 });
-    t.send(fold!);
-    expect(updates[1]!.events).toEqual([{ type: 'folded', seat: 0 }]);
-    expect(updates[1]!.view.legal).toEqual([]);
-    expect(updates[1]!.view.hands[0]).toEqual([]);
-    expect(updates[1]!.view.handSizes[0]).toBe(0);
-    vi.runAllTimers();
-    const ended = updates.findIndex((u) => u.events.some((e) => e.type === 'handEnded'));
-    expect(ended).toBeGreaterThan(0);
-    const second = updates.find((u, i) => i > ended && u.events.some((e) => e.type === 'handStarted'));
-    expect(second).toBeDefined();
-    const dump = JSON.stringify(updates.slice(1, ended + 1));
-    for (const card of own) {
-      // the discarded cards appear nowhere in what the viewer is shown after folding (the cards are theirs, now gone)
-      expect(dump.includes(JSON.stringify(card))).toBe(false);
-    }
-  });
-
-  it('a human who folds on every hand still reaches matchOver; bots answer bets in their place', () => {
-    const t = new LocalTransport({ seed: 9, botDelayMs: 0, nextHandDelayMs: 0 });
-    let last: PlayerView | null = null;
-    t.onUpdate((u) => {
-      last = u.view;
-    });
-    t.start();
-    for (let i = 0; i < 5000 && (last as unknown as PlayerView).phase !== 'matchOver'; i++) {
-      const view = last as unknown as PlayerView;
-      const fold = view.legal.find((a) => a.type === 'fold');
-      if (fold) t.send(fold);
-      else vi.runOnlyPendingTimers();
-    }
-    expect((last as unknown as PlayerView).phase).toBe('matchOver');
-    expect(console.error).not.toHaveBeenCalled();
   });
 });

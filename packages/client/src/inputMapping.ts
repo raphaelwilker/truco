@@ -29,27 +29,3 @@ export function trucoAction(view: PlayerView): Action | null {
 export function runAction(view: PlayerView): Action | null {
   return view.legal.find((a) => a.type === 'respondBet' && a.seat === view.seat && a.response === 'run') ?? null;
 }
-
-export function foldAction(view: PlayerView): Action | null {
-  return view.legal.find((a) => a.type === 'fold' && a.seat === view.seat) ?? null;
-}
-
-/** What the single CORRER button sends: declining a pending bet when one is asked of us, otherwise folding out of the hand. */
-export function correrAction(view: PlayerView): Action | null {
-  return runAction(view) ?? foldAction(view);
-}
-
-/** How long the "Confirmar?" prompt of the individual fold stays armed. */
-export const FOLD_CONFIRM_MS = 2500;
-
-/**
- * One press of CORRER. Declining a pending bet (the team's answer) is sent at once; the individual fold
- * is irreversible, so the first press only arms the confirmation and the next one (while armed) sends it.
- */
-export function pressCorrer(view: PlayerView, armed: boolean): { send: Action | null; armed: boolean } {
-  const decline = runAction(view);
-  if (decline) return { send: decline, armed: false };
-  const fold = foldAction(view);
-  if (!fold) return { send: null, armed: false };
-  return armed ? { send: fold, armed: false } : { send: null, armed: true };
-}

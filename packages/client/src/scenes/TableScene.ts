@@ -3,7 +3,7 @@ import type { Action, PlayerView, Seat, Team } from '@truco/engine';
 import { matchesView } from '../displayState';
 import { EventQueue } from '../eventQueue';
 import { betDialogModel, elevenDialogModel } from '../dialogModel';
-import { FOLD_CONFIRM_MS, clickableSlots, correrAction, legalActionForSlot, pressCorrer, trucoAction } from '../inputMapping';
+import { clickableSlots, legalActionForSlot, runAction, trucoAction } from '../inputMapping';
 import { badgePosition, handCardPositions } from '../layout';
 import { isFastMode, newMatchSeed } from '../session';
 import { LocalTransport } from '../localTransport';
@@ -39,8 +39,6 @@ export class TableScene extends Phaser.Scene {
   private ctx!: TableContext;
   private music!: MusicPlayer;
   private buttons!: ActionButtons;
-  private armedView: PlayerView | null = null;
-  private foldTimer: Phaser.Time.TimerEvent | null = null;
   private betDialog!: BetDialog;
   private elevenDialog!: ElevenDialog;
   private queue = new EventQueue();
@@ -65,7 +63,6 @@ export class TableScene extends Phaser.Scene {
     this.ending = false;
     this.handsStarted = 0;
     this.sentLog = [];
-    this.resetFoldState();
     new TableBackground(this);
     const hands = new Map<Seat, HandView>();
     const badges = new Map<Seat, SeatBadge>();
@@ -79,7 +76,7 @@ export class TableScene extends Phaser.Scene {
     this.buttons = new ActionButtons(this);
     hands.get(0)!.onSlotClick = (slot) => this.onSlotClick(slot);
     this.buttons.onTruco = () => this.sendFromView(trucoAction);
-    this.buttons.onRun = () => this.onCorrer();
+    this.buttons.onRun = () => this.sendFromView(runAction);
     this.betDialog = new BetDialog(this);
     this.elevenDialog = new ElevenDialog(this);
     this.betDialog.onChoose = (a) => this.sendDialogAction(a);
@@ -147,7 +144,6 @@ export class TableScene extends Phaser.Scene {
   /** Scene shutdown: nothing from this match may outlive it. */
   private teardown(): void {
     this.music.stop();
-    this.resetFoldState();
     this.ending = true;
     this.transport.stop();
     this.time.removeAllEvents();
@@ -161,9 +157,8 @@ export class TableScene extends Phaser.Scene {
   private refreshInput(): void {
     const view = this.latest;
     const on = view !== null && this.inputEnabled();
-    if (this.foldArmed && (!on || view !== this.armedView)) this.disarmFold();
     this.ctx.hands.get(0)!.setClickable(on && view ? clickableSlots(view) : []);
-    this.buttons.setEnabled(on && !!view && !!trucoAction(view), on && !!view && !!correrAction(view));
+    this.buttons.setEnabled(on && !!view && !!trucoAction(view), on && !!view && !!runAction(view));
     if (view) this.buttons.setTrucoLabel(nextStakeLabel(view.stake));
     // Dialogs exist only while input is allowed and the view's legal actions ask for an answer.
     this.betDialog.sync(on && view ? betDialogModel(view) : null);
@@ -181,42 +176,6 @@ export class TableScene extends Phaser.Scene {
     if (!this.inputEnabled() || !this.latest) return;
     const action = legalActionForSlot(this.latest, slot);
     if (action) this.send(action);
-  }
-
-  /** CORRER: declining a bet sends at once; the individual fold needs a second click within FOLD_CONFIRM_MS. */
-  private onCorrer(): void {
-    if (!this.inputEnabled() || !this.latest) return;
-    const press = pressCorrer(this.latest, this.foldArmed);
-    if (press.send) {
-      this.disarmFold();
-      this.send(press.send);
-    } else if (press.armed) {
-      this.armFold();
-    }
-  }
-
-  /** The individual fold awaits its confirming click (the view it was armed on is remembered). */
-  private get foldArmed(): boolean {
-    return this.armedView !== null;
-  }
-
-  private armFold(): void {
-    this.disarmFold();
-    this.armedView = this.latest;
-    this.foldTimer = this.time.delayedCall(FOLD_CONFIRM_MS, () => this.disarmFold());
-    this.buttons.setRunConfirming(true);
-  }
-
-  /** Drops any armed confirmation without touching the buttons (they may not exist yet in create, or are being torn down). */
-  private resetFoldState(): void {
-    this.foldTimer?.remove(false);
-    this.foldTimer = null;
-    this.armedView = null;
-  }
-
-  private disarmFold(): void {
-    this.resetFoldState();
-    this.buttons.setRunConfirming(false);
   }
 
   private sendFromView(pick: (v: PlayerView) => Action | null): void {
@@ -257,7 +216,6 @@ export class TableScene extends Phaser.Scene {
       hudScores: () => this.ctx.hud.scoreTexts(),
       handsStarted: () => this.handsStarted,
       help: () => this.ctx.hud.help.visible,
-      runLabel: () => this.buttons.runLabel(),
       clickSlot: (slot: number) => this.onSlotClick(slot),
     };
   }

@@ -32,7 +32,6 @@ npm run build -w @truco/client    # checagem de tipos + build de produção
 - A mão vale 1 ponto; truco sobe para 3, 6, 9 e 12. Vence a partida quem chega a 12 (no meio de uma mão, se for por correr).
 - Empate (cangar): 1ª empatada, vence quem ganhar a 2ª; 2ª empatada, vence quem ganhou a 1ª; 3ª empatada, vence quem ganhou a 1ª; tudo empatado, ninguém pontua. Empate entre parceiros não é empate: a dupla vence. Quem abriu a vaza empatada abre a próxima.
 - Apostas: só se pede na própria vez; qualquer um da dupla que recebeu responde (aceitar, aumentar ou correr). Quem aceitou ganha o direito de aumentar; quem pediu por último não aumenta de novo; não há pedido acima de 12. Correr dá à dupla que pediu o valor anterior ao pedido.
-- Correr (sair da mão): o jogador pode correr a qualquer momento de uma mão normal, não só no truco. Só ele sai: suas cartas somem sem serem reveladas a ninguém e o parceiro joga sozinho pela dupla. Não vale na mão de onze nem na de ferro, nem enquanto há um pedido de aposta aguardando resposta (aí a dupla responde "correr" e a mão acaba). Se os dois da dupla correm, a dupla adversária ganha o valor em jogo.
 - Mão de onze: a dupla com 11 vê as cartas do parceiro e decide jogar (vale 3, sem aumento) ou correr (1 ponto ao adversário). Mão de ferro (11 x 11): ninguém vê as cartas, joga-se às cegas, vale 1 e não há truco.
 - O primeiro a jogar na primeira mão é o assento 0; o carteador gira a cada mão.
 
