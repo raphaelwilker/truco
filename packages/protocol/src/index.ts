@@ -1,6 +1,23 @@
 import type { GameEvent, PlayerView, Seat } from '@truco/engine';
 
-export type Ack<T = {}> = ({ ok: true } & T) | { ok: false; reason: string };
+/**
+ * Stable reason codes on failed acks, so the client can decide without reading the (pt-BR) message.
+ * Only INVALID_SESSION and ROOM_GONE mean the stored seat token is dead.
+ */
+export type FailureCode =
+  | 'INVALID_SESSION'
+  | 'ROOM_GONE'
+  | 'ROOM_NOT_FOUND'
+  | 'ROOM_FULL'
+  | 'MATCH_ALREADY_STARTED'
+  | 'TOO_MANY_ATTEMPTS'
+  | 'TOO_MANY_MESSAGES'
+  | 'SERVER_FULL'
+  | 'INTERNAL_ERROR'
+  | 'OTHER';
+
+/** `code` is set on every failure the server sends; failures made on the client (timeouts) have none. */
+export type Ack<T = {}> = ({ ok: true } & T) | { ok: false; reason: string; code?: FailureCode };
 
 export interface RoomSeatInfo {
   seat: Seat;

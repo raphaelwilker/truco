@@ -20,6 +20,7 @@ import {
   ROOM_NOT_FOUND,
   TOO_MANY_ATTEMPTS,
   TOO_MANY_MESSAGES,
+  failureCode,
 } from '../messages';
 import { ConnectionLimiter } from './connectionLimiter';
 import { BadInput, MAX_CODE_INPUT, MAX_NAME_INPUT, MAX_TOKEN_INPUT, requireObject, requireString } from './input';
@@ -168,7 +169,7 @@ export class GameServer {
         const result = this.handle(socket, event, () => fn(payload));
         if (!ack) return;
         try {
-          ack(result);
+          ack(result.ok ? result : { ok: false, reason: result.reason, code: failureCode(result.reason) });
         } catch (e) {
           console.error(`GameServer: ack of ${event} failed:`, describeError(e));
         }

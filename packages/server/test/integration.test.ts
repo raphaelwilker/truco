@@ -17,6 +17,9 @@ import {
   TOO_MANY_ATTEMPTS,
   TOO_MANY_CONNECTIONS,
   TOO_MANY_MESSAGES,
+  failureCode,
+  INVALID_SESSION,
+  ROOM_GONE,
 } from '../src/messages';
 import { sequenceShuffler } from './helpers';
 
@@ -203,8 +206,8 @@ describe('servidor socket.io: http e sala', () => {
     expect(acks.map((a) => a.seat)).toEqual([0, 1, 2, 3]);
     expect(acks.every((a) => typeof a.token === 'string' && a.token.length >= 16)).toBe(true);
     const fifth = await connect(server.port);
-    expect(await fifth.emit('joinRoom', { code, name: 'Quinto' })).toEqual({ ok: false, reason: ROOM_FULL });
-    expect(await fifth.emit('joinRoom', { code: 'ZZZZ', name: 'X' })).toEqual({ ok: false, reason: ROOM_NOT_FOUND });
+    expect(await fifth.emit('joinRoom', { code, name: 'Quinto' })).toEqual({ ok: false, reason: ROOM_FULL, code: failureCode(ROOM_FULL) });
+    expect(await fifth.emit('joinRoom', { code: 'ZZZZ', name: 'X' })).toEqual({ ok: false, reason: ROOM_NOT_FOUND, code: failureCode(ROOM_NOT_FOUND) });
     await waitFor(() => lastState(cs[0]!)?.seats.filter((s) => s.kind === 'human').length === SEAT_COUNT);
     expect(lastState(cs[0]!)!.seats.map((s) => s.name)).toEqual(['Ana', 'P1', 'P2', 'P3']);
   });
@@ -239,7 +242,7 @@ describe('servidor socket.io: http e sala', () => {
     expect(s.creatorSeat).toBe(0);
     expect(s.seats[0]!.name).toBe('P1');
     expect(s.seats[1]!.name).toBe('P2');
-    expect(await c.emit('startMatch')).toEqual({ ok: false, reason: ONLY_CREATOR_STARTS });
+    expect(await c.emit('startMatch')).toEqual({ ok: false, reason: ONLY_CREATOR_STARTS, code: failureCode(ONLY_CREATOR_STARTS) });
     expect((await b.emit('startMatch')).ok).toBe(true);
   });
 
@@ -259,7 +262,7 @@ describe('servidor socket.io: http e sala', () => {
     cs[0]!.socket.disconnect();
     await sleep(250);
     const c = await connect(server.port);
-    expect(await c.emit('joinRoom', { code, name: 'Tarde' })).toEqual({ ok: false, reason: ROOM_NOT_FOUND });
+    expect(await c.emit('joinRoom', { code, name: 'Tarde' })).toEqual({ ok: false, reason: ROOM_NOT_FOUND, code: failureCode(ROOM_NOT_FOUND) });
   });
 });
 
@@ -268,13 +271,13 @@ describe('servidor socket.io: partida', () => {
     const server = startServer();
     const { clients: cs } = await roomWith(server.port, 1);
     const [a, b] = cs as [Client, Client];
-    expect(await b.emit('startMatch')).toEqual({ ok: false, reason: ONLY_CREATOR_STARTS });
+    expect(await b.emit('startMatch')).toEqual({ ok: false, reason: ONLY_CREATOR_STARTS, code: failureCode(ONLY_CREATOR_STARTS) });
     expect((await a.emit('startMatch')).ok).toBe(true);
     await waitFor(() => lastState(a)?.phase === 'playing');
     expect(lastState(a)!.seats.map((s) => s.kind)).toEqual(['human', 'human', 'bot', 'bot']);
     const late = await (await connect(server.port)).emit('joinRoom', { code: lastState(a)!.code, name: 'Tarde' });
-    expect(late).toEqual({ ok: false, reason: MATCH_ALREADY_STARTED });
-    expect(await a.emit('rematch')).toEqual({ ok: false, reason: MATCH_NOT_OVER });
+    expect(late).toEqual({ ok: false, reason: MATCH_ALREADY_STARTED, code: failureCode(MATCH_ALREADY_STARTED) });
+    expect(await a.emit('rematch')).toEqual({ ok: false, reason: MATCH_NOT_OVER, code: failureCode(MATCH_NOT_OVER) });
   });
 
   it('2 humanos + 2 bots jogam ate matchOver sem nenhuma carta alheia nem token alheio', async () => {
@@ -291,7 +294,7 @@ describe('servidor socket.io: partida', () => {
   it('revanche: recusada para quem nao e criador; o criador recomeca com placar 0x0', async () => {
     const server = startServer();
     const { a, b } = await playMatchToTheEnd(server.port);
-    expect(await b.emit('rematch')).toEqual({ ok: false, reason: ONLY_CREATOR_REMATCHES });
+    expect(await b.emit('rematch')).toEqual({ ok: false, reason: ONLY_CREATOR_REMATCHES, code: failureCode(ONLY_CREATOR_REMATCHES) });
     expect(lastState(a)!.phase).toBe('finished');
     const before = a.updates.length;
     expect((await a.emit('rematch')).ok).toBe(true);
@@ -361,8 +364,8 @@ describe('servidor socket.io: reconexao', () => {
     await waitFor(() => lastState(a)?.seats[1]?.connected === false);
 
     const back = await connect(server.port);
-    expect((await back.emit('rejoin', { code, token: 'nao-e-o-token' })).ok).toBe(false);
-    expect((await back.emit('rejoin', { code: 'ZZZZ', token: acks[1]!.token })).ok).toBe(false);
+    expect(await back.emit('rejoin', { code, token: 'nao-e-o-token' })).toEqual({ ok: false, reason: INVALID_SESSION, code: 'INVALID_SESSION' });
+    expect(await back.emit('rejoin', { code: 'ZZZZ', token: acks[1]!.token })).toEqual({ ok: false, reason: ROOM_GONE, code: 'ROOM_GONE' });
     expect(await back.emit('rejoin', { code, token: acks[1]!.token })).toEqual({ ok: true, seat: 1 });
     await waitFor(() => back.updates.length > 0);
     expect(back.updates[0]!.view.seat).toBe(1);
@@ -426,7 +429,7 @@ describe('servidor socket.io: entrada invalida', () => {
     const server = startServer();
     const c = await connect(server.port);
     const r = await c.emit('createRoom', { name: 'a'.repeat(HUGE_NAME_LENGTH) });
-    expect(r).toEqual({ ok: false, reason: fieldTooLong(FIELD_NAME) });
+    expect(r).toEqual({ ok: false, reason: fieldTooLong(FIELD_NAME), code: 'OTHER' });
     expect((await c.emit('createRoom', { name: 'Curto' })).ok).toBe(true);
   });
 
@@ -454,7 +457,7 @@ describe('servidor socket.io: limites', () => {
     const limited = results.filter((r) => r.reason === TOO_MANY_MESSAGES);
     expect(limited.length).toBeLessThanOrEqual(overBudget);
     expect(limited.length).toBeGreaterThanOrEqual(overBudget - 6); // slack in case the burst straddles a second
-    expect((await a.emit('startMatch')).reason).toBe(TOO_MANY_MESSAGES);
+    expect(await a.emit('startMatch')).toMatchObject({ reason: TOO_MANY_MESSAGES, code: 'TOO_MANY_MESSAGES' });
     clock.advance(1001);
     expect((await a.emit('startMatch')).ok).toBe(true);
   });
@@ -474,7 +477,7 @@ describe('servidor socket.io: limites', () => {
     const [a, b, c] = [await connect(server.port), await connect(server.port), await connect(server.port)];
     expect((await a.emit('createRoom', { name: 'A' })).ok).toBe(true);
     expect((await b.emit('createRoom', { name: 'B' })).ok).toBe(true);
-    expect(await c.emit('createRoom', { name: 'C' })).toEqual({ ok: false, reason: SERVER_FULL });
+    expect(await c.emit('createRoom', { name: 'C' })).toEqual({ ok: false, reason: SERVER_FULL, code: failureCode(SERVER_FULL) });
   });
 
   it('sala de lobby sem humanos some na hora e libera a vaga', async () => {
@@ -483,7 +486,7 @@ describe('servidor socket.io: limites', () => {
     const ra = await a.emit('createRoom', { name: 'A' });
     expect((await b.emit('createRoom', { name: 'B' })).ok).toBe(true);
     expect((await a.emit('leaveRoom')).ok).toBe(true);
-    expect(await c.emit('joinRoom', { code: ra.code, name: 'C' })).toEqual({ ok: false, reason: ROOM_NOT_FOUND });
+    expect(await c.emit('joinRoom', { code: ra.code, name: 'C' })).toEqual({ ok: false, reason: ROOM_NOT_FOUND, code: failureCode(ROOM_NOT_FOUND) });
     expect((await c.emit('createRoom', { name: 'C' })).ok).toBe(true);
     // Disconnecting the last human of a lobby frees the room as well.
     b.socket.disconnect();
@@ -525,8 +528,8 @@ describe('servidor socket.io: limites', () => {
     const half = MAX_FAILED_ATTEMPTS_PER_MINUTE / 2;
     for (let i = 0; i < half; i++) expect((await c.emit('joinRoom', { code: 'ZZZZ', name: 'x' })).ok).toBe(false);
     for (let i = 0; i < half; i++) expect((await d.emit('rejoin', { code, token: 'errado' })).ok).toBe(false);
-    expect(await c.emit('joinRoom', { code, name: 'certo' })).toEqual({ ok: false, reason: TOO_MANY_ATTEMPTS });
-    expect((await d.emit('rejoin', { code, token: 'x' })).reason).toBe(TOO_MANY_ATTEMPTS);
+    expect(await c.emit('joinRoom', { code, name: 'certo' })).toEqual({ ok: false, reason: TOO_MANY_ATTEMPTS, code: failureCode(TOO_MANY_ATTEMPTS) });
+    expect(await d.emit('rejoin', { code, token: 'x' })).toMatchObject({ reason: TOO_MANY_ATTEMPTS, code: 'TOO_MANY_ATTEMPTS' });
     clock.advance(61_000);
     expect((await c.emit('joinRoom', { code, name: 'certo' })).ok).toBe(true);
   });

@@ -1,3 +1,5 @@
+import type { FailureCode } from '@truco/protocol';
+
 /** Every message the server shows to players (pt-BR), in one place so tests and code share the same text. */
 
 // Room and lobby
@@ -32,3 +34,20 @@ export const TOO_MANY_MESSAGES = 'Muitas mensagens por segundo. Aguarde um pouco
 export const TOO_MANY_CONNECTIONS = 'Muitas conexões deste endereço.';
 export const TOO_MANY_ATTEMPTS = 'muitas tentativas, aguarde um minuto';
 export const INTERNAL_ERROR = 'Erro interno do servidor.';
+
+const CODES: Record<string, FailureCode> = {
+  [INVALID_SESSION]: 'INVALID_SESSION',
+  [ROOM_GONE]: 'ROOM_GONE',
+  [ROOM_NOT_FOUND]: 'ROOM_NOT_FOUND',
+  [ROOM_FULL]: 'ROOM_FULL',
+  [MATCH_ALREADY_STARTED]: 'MATCH_ALREADY_STARTED',
+  [TOO_MANY_ATTEMPTS]: 'TOO_MANY_ATTEMPTS',
+  [TOO_MANY_MESSAGES]: 'TOO_MANY_MESSAGES',
+  [SERVER_FULL]: 'SERVER_FULL',
+  [INTERNAL_ERROR]: 'INTERNAL_ERROR',
+};
+
+/** The stable code sent with a failure message ('OTHER' for the rest). */
+export function failureCode(reason: string): FailureCode {
+  return CODES[reason] ?? 'OTHER';
+}
