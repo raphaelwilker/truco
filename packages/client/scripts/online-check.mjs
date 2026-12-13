@@ -1,15 +1,104 @@
-// Usage: node scripts/online-check.mjs
-// Needs a game server (npm start -w @truco/server, short pace via BOT_DELAY_MS etc.) and the Vite dev server
-// built with VITE_SERVER_URL pointing at it. URL = dev server; PREVIEW_URL (optional) = `vite preview` of a build.
+// Usage: node scripts/online-check.mjs   (from packages/client; PLAYWRIGHT_MODULE and SHOTS as in match-check.mjs)
+// Starts its own game server (npm start -w @truco/server, short pace) on a free port, a Vite dev server and a
+// `vite preview` of a production build (both with VITE_SERVER_URL pointing at it), and stops them at the end.
 // Two players in separate browser contexts: create/join/start, own hand at the bottom, a card seen in the right
-// place, drop + "caiu" strip + rejoin from the menu, automatic reconnection, a whole match, rematch, a bad
-// stored session, and zero console errors.
+// place, drop + "caiu" strip + rejoin from the menu, automatic reconnection, a whole match, rematch, the seat
+// taken over by a second tab, a server restart mid-match (back to the menu with a notice), a bad stored session,
+// the production bundle, and zero console errors.
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
 const SHOTS = process.env.SHOTS ?? 'shots';
-const base = process.env.URL ?? 'http://localhost:5173';
-const preview = process.env.PREVIEW_URL;
+const CLIENT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT = join(CLIENT, '..', '..');
+
+const freePort = () =>
+  new Promise((resolve, reject) => {
+    const srv = createServer();
+    srv.once('error', reject);
+    srv.listen(0, () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+  });
+
+const children = new Set();
+// Whatever happens, no process started here outlives the script.
+process.on('exit', () => {
+  for (const c of children) {
+    try {
+      process.kill(-c.pid, 'SIGKILL');
+    } catch {}
+  }
+});
+/** Starts a command in its own process group (npm -> tsx leaves grandchildren), output to `logs`. */
+function start(cmd, args, cwd, env) {
+  const child = spawn(cmd, args, { cwd, env: { ...process.env, ...env }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  child.log = '';
+  child.stdout.on('data', (d) => (child.log += d));
+  child.stderr.on('data', (d) => (child.log += d));
+  children.add(child);
+  return child;
+}
+async function stop(child) {
+  if (!children.delete(child) || child.exitCode !== null) return;
+  const gone = new Promise((r) => child.once('exit', r));
+  try {
+    process.kill(-child.pid, 'SIGTERM');
+  } catch {}
+  await Promise.race([gone, new Promise((r) => setTimeout(r, 5000))]);
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {}
+}
+async function waitHttp(url, child, ms = 30000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    if (child.exitCode !== null) throw new Error(`${url}: process exited\n${child.log}`);
+    try {
+      if ((await fetch(url)).ok) return;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error(`${url}: not up\n${child.log}`);
+}
+const run = (cmd, args, cwd, env) =>
+  new Promise((resolve, reject) => {
+    const c = spawn(cmd, args, { cwd, env: { ...process.env, ...env }, stdio: 'ignore' });
+    c.once('exit', (code) => (code === 0 ? resolve() : reject(new Error(`${cmd} ${args.join(' ')} exited ${code}`))));
+  });
+
+const [serverPort, devPort, previewPort] = [await freePort(), await freePort(), await freePort()];
+const serverUrl = `http://localhost:${serverPort}`;
+const base = `http://localhost:${devPort}`;
+const preview = `http://localhost:${previewPort}`;
+const serverEnv = {
+  PORT: String(serverPort),
+  CORS_ORIGIN: `${base},${preview}`,
+  BOT_DELAY_MS: '60',
+  NEXT_HAND_DELAY_MS: '200',
+  PARTNER_WAIT_MS: '1500',
+};
+const startServer = async () => {
+  const s = start('npm', ['start', '-w', '@truco/server'], ROOT, serverEnv);
+  await waitHttp(`${serverUrl}/healthz`, s);
+  return s;
+};
+let server = await startServer();
+const dev = start('npx', ['vite', '--port', String(devPort), '--strictPort'], CLIENT, { VITE_SERVER_URL: serverUrl });
+await waitHttp(base, dev);
+const outDir = mkdtempSync(join(tmpdir(), 'truco-online-check-'));
+await run('npx', ['vite', 'build', '--outDir', outDir, '--emptyOutDir'], CLIENT, { VITE_SERVER_URL: serverUrl });
+const prev = start('npx', ['vite', 'preview', '--port', String(previewPort), '--strictPort', '--outDir', outDir], CLIENT, {});
+await waitHttp(preview, prev);
+console.log(`server ${serverUrl}, dev ${base}, preview ${preview}`);
+
 const browser = await chromium.launch();
 const errors = [];
 const check = (ok, msg) => {
@@ -17,8 +106,11 @@ const check = (ok, msg) => {
   else errors.push(msg);
 };
 
+/** While the server is down on purpose, the browser logs failed socket.io requests; those are expected. */
+let serverDown = false;
+const EXPECTED_WHILE_DOWN = /ERR_CONNECTION_REFUSED|WebSocket connection to .* failed|Failed to load resource/;
 function watch(page, label) {
-  page.on('console', (m) => m.type() === 'error' && errors.push(`${label}: ${m.text()}`));
+  page.on('console', (m) => m.type() === 'error' && !(serverDown && EXPECTED_WHILE_DOWN.test(m.text())) && errors.push(`${label}: ${m.text()}`));
   page.on('pageerror', (e) => errors.push(`${label}: ${e.message}`));
 }
 
@@ -191,6 +283,36 @@ try {
   await a.screenshot({ path: `${SHOTS}/online-rematch-a.png` });
   await b.screenshot({ path: `${SHOTS}/online-rematch-b.png` });
 
+  // --- the same seat opened in a second tab: the new tab takes it, the old one goes to the menu (no tug of war)
+  const b2 = await openMenu(ctxB, 'B-tab2');
+  await b2.mouse.click(640, 692); // Voltar para a sala
+  await waitScene(b2, 'Table');
+  await b.waitForFunction(() => window.__trucoScene === 'Menu' && /outra aba/.test(window.__trucoMenu.notice()), null, { timeout: 8000 }).then(
+    () => check(true, 'second tab took the seat; the first went to the menu with "outra aba"'),
+    () => check(false, 'first tab did not leave after the takeover'),
+  );
+  await b.waitForTimeout(1500);
+  check((await scene(b2)) === 'Table' && (await b2.evaluate(() => window.__trucoNet.status())) === 'online', 'the new tab keeps the seat');
+  await b.screenshot({ path: `${SHOTS}/online-takeover-old-tab.png` });
+  await b.close();
+  b = b2;
+
+  // --- the server restarts mid-match (rooms are in memory): rejoin is refused, both go to the menu with a notice
+  serverDown = true;
+  await stop(server);
+  await a.waitForFunction(() => window.__trucoNet.status() === 'reconnecting', null, { timeout: 8000 }).catch(() => {});
+  await a.screenshot({ path: `${SHOTS}/online-server-down-a.png` });
+  server = await startServer();
+  for (const [p, n] of [[a, 'A'], [b, 'B']]) {
+    await p.waitForFunction(() => window.__trucoScene === 'Menu' && window.__trucoMenu.notice() !== '' && !window.__trucoMenu.resume, null, { timeout: 25000 }).then(
+      async () => check(true, `${n}: server restart -> menu with notice "${await p.evaluate(() => window.__trucoMenu.notice())}"`),
+      () => check(false, `${n}: server restart did not end on the menu with a notice`),
+    );
+  }
+  await a.waitForTimeout(500);
+  serverDown = false;
+  await a.screenshot({ path: `${SHOTS}/online-server-restart-a.png` });
+
   // --- a stored session the server does not know: notice, back to a menu without the resume button
   const ctxC = await browser.newContext({ viewport: { width: 1280, height: 720 } });
   await ctxC.addInitScript(() => {
@@ -215,7 +337,7 @@ await ctxA.close();
 await ctxB.close();
 
 // --- production bundle: socket.io-client bundled by vite build reaches the server
-if (preview) {
+{
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
   const page = await ctx.newPage();
   watch(page, 'preview');
@@ -240,4 +362,6 @@ if (preview) {
 
 console.log(errors.length ? 'ERRORS:\n' + errors.join('\n') : 'no console errors');
 await browser.close();
+for (const c of [...children]) await stop(c);
+rmSync(outDir, { recursive: true, force: true });
 process.exit(errors.length ? 1 : 0);
