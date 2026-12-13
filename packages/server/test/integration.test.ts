@@ -177,6 +177,9 @@ describe('servidor socket.io', () => {
     expect((await a.emit('startMatch')).ok).toBe(true);
     await waitFor(() => lastState(a)?.phase === 'playing');
     expect(lastState(a)!.seats.map((s) => s.kind)).toEqual(['human', 'human', 'bot', 'bot']);
+    const late = await (await connect(server.port)).emit('joinRoom', { code: lastState(a)!.code, name: 'Tarde' });
+    expect(late.ok).toBe(false);
+    expect(late.reason).toMatch(/começou/);
     expect((await a.emit('rematch')).ok).toBe(false); // ainda nao terminou
     await waitFor(() => lastView(a)?.phase === 'matchOver' && lastView(b)?.phase === 'matchOver', 30000);
     await waitFor(() => lastState(a)?.phase === 'finished');
