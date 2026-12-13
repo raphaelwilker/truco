@@ -41,7 +41,7 @@ describe('legalActions', () => {
     const acts = legalActions(state, 0);
     expect(acts.filter((a) => a.type === 'play')).toHaveLength(3);
     expect(acts).toContainEqual({ type: 'requestBet', seat: 0 });
-    expect(legalActions(state, 1)).toEqual([]);
+    expect(legalActions(state, 1)).toEqual([{ type: 'fold', seat: 1 }]);
   });
 
   it('only the answering team has respondBet during a pending bet', () => {

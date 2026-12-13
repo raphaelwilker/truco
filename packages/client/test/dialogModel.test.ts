@@ -9,7 +9,7 @@ function view(over: Partial<PlayerView>): PlayerView {
   return {
     seat: 0, phase: 'inHand', scores: [0, 0], special: 'none', vira: c('3', 'hearts'), manilha: 'Q', turn: 1,
     hands: [[c('Q', 'spades')], null, null, null], handSizes: [1, 3, 3, 3], table: [], trickResults: [],
-    stake: 1, pendingBet: null, legal: [], winner: null, ...over,
+    stake: 1, pendingBet: null, legal: [], winner: null, folded: [false, false, false, false], ...over,
   };
 }
 

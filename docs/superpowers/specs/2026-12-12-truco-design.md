@@ -115,3 +115,7 @@ eventos, tela de menu, sons, curva e duração das animações, política de rec
 ## Atualização (2026-12-12): baralho de 24 cartas
 
 O jogo passa a se chamar apenas "Truco" e o baralho perde os ranks 4, 5, 6 e 7 (antes: 40 cartas, ordem 4 5 6 7 Q J K A 2 3). Agora são 24 cartas e a ordem é Q < J < K < A < 2 < 3; a manilha continua sendo a carta seguinte à vira, com volta do 3 para o Q. Ordem dos naipes da manilha inalterada. As 12 cartas distribuídas mais a vira continuam iguais, então o restante do motor não muda.
+
+## Atualização (2026-12-12): correr individual
+
+O jogador pode correr (sair da mão) a qualquer momento de uma mão normal, não só durante o truco. Só ele sai: as cartas que restam são descartadas e nunca reveladas (nem em eventos, nem em visões), os outros três continuam e o parceiro de quem correu joga sozinho pela dupla. Ação nova `fold` (evento `folded`, sem cartas); `respondBet` com `run` continua sendo a dupla inteira recusando um pedido. Não vale na mão de onze nem na de ferro, nem com pedido de aposta pendente. A vez e a vaza pulam quem correu; se os dois de uma dupla correm, a mão acaba e a outra dupla leva o valor em jogo. Bots nunca correm por conta própria.

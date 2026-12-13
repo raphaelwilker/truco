@@ -20,6 +20,9 @@ import type { TableContext } from './TableContext';
 import { playSfx } from './sfx';
 import { makeText } from './text';
 
+/** Depth of cards in flight, above everything resting on the table. */
+const FLYING_DEPTH = 100;
+
 /** All animation timings in ms. `zeroDurations()` (the `?fast=1` mode) sets every one to 0. */
 export const DURATIONS = {
   shimmer: 420,
@@ -33,6 +36,7 @@ export const DURATIONS = {
   fade: 300,
   scorePulse: 220,
   banner: 1100,
+  foldAway: 420,
   pop: 260,
 };
 
@@ -83,6 +87,8 @@ export async function playEvent(scene: Phaser.Scene, event: GameEvent, ctx: Tabl
       return animateHandStarted(scene, event, ctx);
     case 'cardPlayed':
       return animateCardPlayed(scene, event, ctx, before);
+    case 'folded':
+      return animateFolded(scene, event, ctx, before);
     case 'trickEnded':
       return animateTrickEnded(scene, event, ctx);
     case 'handEnded':
@@ -117,6 +123,7 @@ async function animateHandStarted(
   ctx.clearTable();
   ctx.clearHands();
   ctx.clearCentre();
+  ctx.renderFolded();
   ctx.renderHud();
   const from = seatAnchor(e.dealer);
   const spawn = (x: number, y: number, depth: number): Phaser.GameObjects.Image =>
@@ -188,7 +195,7 @@ async function animateCardPlayed(
     .image(start.x, start.y, faceDown ? CARD_BACK_KEY : cardTextureKey(e.card))
     .setAngle(start.angle)
     .setScale(scale)
-    .setDepth(100);
+    .setDepth(FLYING_DEPTH);
   ctx.hands.get(e.seat)!.update(ctx.display.hands[e.seat]!.cards, ctx.display.hands[e.seat]!.size);
   const order = ctx.tableSprites.length;
   ctx.tableSprites.push({ seat: e.seat, image });
@@ -202,6 +209,29 @@ async function animateCardPlayed(
     image.setTexture(cardTextureKey(e.card));
     await tween(scene, image, { scaleX: SCALE.table }, DURATIONS.flip, { ease: 'Sine.easeOut' });
   }
+}
+
+/**
+ * The runner's remaining cards turn into face-down backs (even their own: nobody sees them) and slide to
+ * the seat's hand anchor (the middle of where the hand was) while shrinking and fading; the badge dims with
+ * the "Correu" label as they leave.
+ */
+async function animateFolded(
+  scene: Phaser.Scene,
+  e: Extract<GameEvent, { type: 'folded' }>,
+  ctx: TableContext,
+  before: TableContext['display'],
+): Promise<void> {
+  const count = before.hands[e.seat]!.size;
+  const scale = handScale(e.seat);
+  const backs = handCardPositions(e.seat, count).map((p, i) =>
+    scene.add.image(p.x, p.y, CARD_BACK_KEY).setAngle(p.angle).setScale(scale).setDepth(FLYING_DEPTH + i),
+  );
+  ctx.hands.get(e.seat)!.update(null, 0);
+  ctx.renderFolded();
+  const to = seatAnchor(e.seat);
+  await tween(scene, backs, { x: to.x, y: to.y, scaleX: SCALE.collect, scaleY: SCALE.collect, alpha: 0 }, DURATIONS.foldAway, { ease: 'Cubic.easeIn' });
+  for (const b of backs) b.destroy();
 }
 
 async function animateTrickEnded(

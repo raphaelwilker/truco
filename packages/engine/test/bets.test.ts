@@ -12,6 +12,7 @@ function base(over: Partial<HandState> = {}): HandState {
     manilha: 'A',
     special: 'none',
     hands: [[c('Q', 'clubs')], [c('J', 'clubs')], [c('K', 'hearts')], [c('Q', 'diamonds')]],
+    folded: [false, false, false, false],
     turn: 0,
     trickLeader: 0,
     trickPlays: [],

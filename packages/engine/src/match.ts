@@ -1,8 +1,7 @@
 import type { Action, GameEvent, MatchState, Seat, Team } from './types';
-import { IllegalActionError, dealHand, playCard, requestBet, respondBet } from './hand';
+import { IllegalActionError, dealHand, foldSeat, otherTeam, playCard, requestBet, respondBet, teamOf } from './hand';
 
 const WIN_SCORE = 12;
-const otherTeam = (t: Team): Team => (1 - t) as Team;
 
 /** Deals a hand for the given scores/dealer; flags eleven and iron hands. */
 function startHand(
@@ -96,7 +95,7 @@ export function reduce(state: MatchState, action: Action): { state: MatchState; 
       if (state.phase !== 'elevenDecision' || !hand || state.elevenTeam === null) {
         throw new IllegalActionError('no eleven decision pending');
       }
-      if (action.seat % 2 !== state.elevenTeam) throw new IllegalActionError('not the eleven team');
+      if (teamOf(action.seat) !== state.elevenTeam) throw new IllegalActionError('not the eleven team');
       if (action.play) {
         return {
           state: { ...state, phase: 'inHand', hand: { ...hand, stake: 3, betsLocked: true } },
@@ -110,6 +109,7 @@ export function reduce(state: MatchState, action: Action): { state: MatchState; 
     case 'play':
     case 'playBlind':
     case 'requestBet':
+    case 'fold':
     case 'respondBet': {
       if (state.phase !== 'inHand' || !hand) throw new IllegalActionError('no hand in progress');
       if (action.type === 'play' || action.type === 'playBlind') {
@@ -124,6 +124,10 @@ export function reduce(state: MatchState, action: Action): { state: MatchState; 
         }
         const r = playCard(hand, action.seat, card);
         return settle(state, r.hand, r.events);
+      }
+      if (action.type === 'fold') {
+        const r = foldSeat(hand, action.seat);
+        return settle(state, r.hand, r.events, r.runWinner);
       }
       if (action.type === 'requestBet') {
         const r = requestBet(hand, action.seat);

@@ -76,7 +76,7 @@ for (const seed of seeds) {
     await page.waitForTimeout(150);
     if (!(await page.evaluate(() => window.__truco.help()))) errors.push('help did not open');
     await page.screenshot({ path: `${SHOTS}/help.png` });
-    await page.mouse.click(640, 100); // blocker closes it
+    await page.mouse.click(640, 30); // blocker closes it
     await page.waitForTimeout(100);
     if (await page.evaluate(() => window.__truco.help())) errors.push('help did not close');
     const before = await page.evaluate(() => window.__truco.sent().length);
@@ -97,9 +97,30 @@ for (const seed of seeds) {
   await page.waitForSelector('canvas');
   await page.waitForTimeout(800);
   await page.screenshot({ path: `${SHOTS}/menu.png` });
-  await page.mouse.click(640, 500);
+  await page.mouse.click(640, 450);
   await page.waitForFunction(() => window.__trucoScene === 'Table' && window.__truco.view(), null, { timeout: 10000 });
   console.log('menu -> table ok');
+  await page.close();
+}
+// individual fold: first CORRER click arms "Confirmar?", the second folds
+{
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  page.on('console', (m) => m.type() === 'error' && errors.push(`fold: ${m.text()}`));
+  page.on('pageerror', (e) => errors.push(`fold: ${e.message}`));
+  await page.goto(`${base}/?fast=1&autostart=1&seed=42`);
+  await page.waitForSelector('canvas');
+  await page.waitForFunction(() => window.__truco?.view()?.legal.some((a) => a.type === 'fold') && !window.__truco.busy(), null, { timeout: 15000 });
+  // Must match BUTTONS.run in src/layout.ts.
+  const RUN_BUTTON = [90, 640];
+  await page.mouse.click(...RUN_BUTTON);
+  await page.waitForTimeout(100);
+  const armed = await page.evaluate(() => ({ label: window.__truco.runLabel(), sent: window.__truco.sent().length }));
+  if (!/confirmar/i.test(armed.label) || armed.sent !== 0) errors.push(`fold: first click did not arm (${JSON.stringify(armed)})`);
+  await page.mouse.click(...RUN_BUTTON);
+  await page.waitForFunction(() => window.__truco.display().folded[0], null, { timeout: 5000 }).catch(() => errors.push('fold: second click did not fold'));
+  const sent = await page.evaluate(() => window.__truco.sent().map((a) => a.type));
+  if (sent.join() !== 'fold') errors.push(`fold: unexpected actions ${sent}`);
+  else console.log('fold: confirm then fold ok');
   await page.close();
 }
 console.log(errors.length ? 'ERRORS:\n' + errors.join('\n') : 'no console errors');

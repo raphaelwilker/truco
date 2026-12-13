@@ -16,6 +16,7 @@ function fixed(hands: Card[][], dealer: Seat = 3): HandState {
     manilha: 'A',
     special: 'none',
     hands,
+    folded: [false, false, false, false],
     turn: ((dealer + 1) % 4) as Seat,
     trickLeader: ((dealer + 1) % 4) as Seat,
     trickPlays: [],

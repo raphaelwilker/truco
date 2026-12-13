@@ -5,9 +5,13 @@ import { makeText } from './text';
 
 export const SEAT_NAMES: Record<Seat, string> = { 0: 'Juca', 1: 'Bot 2', 2: 'Bot 3', 3: 'Bot 4' };
 
+const FOLDED_LABEL = 'Correu';
+const FOLDED_ALPHA = 0.45;
+
 /** Avatar tile (drawn with shapes) plus the seat's name. */
 export class SeatBadge {
   readonly container: Phaser.GameObjects.Container;
+  private readonly foldedLabel: Phaser.GameObjects.Text;
 
   constructor(scene: Phaser.Scene, readonly seat: Seat, x: number, y: number) {
     const g = scene.add.graphics();
@@ -19,7 +23,14 @@ export class SeatBadge {
     else this.bot(g, frame);
     const name = makeText(scene, 0, 44, SEAT_NAMES[seat], 16, '#f7f1df');
     name.setStroke('#120a05', 4);
-    this.container = scene.add.container(x, y, [g, name]);
+    this.foldedLabel = makeText(scene, 0, -46, FOLDED_LABEL, 14, '#ffb4a8').setStroke('#120a05', 4).setVisible(false);
+    this.container = scene.add.container(x, y, [g, name, this.foldedLabel]);
+  }
+
+  /** A seat that left the hand: badge dimmed and a small "Correu" label above the avatar. */
+  setFolded(folded: boolean): void {
+    this.container.setAlpha(folded ? FOLDED_ALPHA : 1);
+    this.foldedLabel.setVisible(folded);
   }
 
   private human(g: Phaser.GameObjects.Graphics): void {

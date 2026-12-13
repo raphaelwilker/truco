@@ -12,6 +12,7 @@ export type Special = 'none' | 'eleven' | 'iron';
 export interface HandState {
   dealer: Seat; vira: Card; manilha: Rank; special: Special;
   hands: Card[][]; // cartas restantes por assento
+  folded: boolean[]; // por assento: saiu desta mão (suas cartas foram descartadas)
   turn: Seat; trickLeader: Seat; trickPlays: Play[]; trickResults: TrickResult[];
   stake: Stake; lastRaiserTeam: Team | null; betsLocked: boolean; pendingBet: PendingBet | null;
   result: HandResult;
@@ -28,12 +29,14 @@ export type Action =
   | { type: 'playBlind'; seat: Seat; slot: number }
   | { type: 'requestBet'; seat: Seat }
   | { type: 'respondBet'; seat: Seat; response: 'accept' | 'raise' | 'run' }
+  | { type: 'fold'; seat: Seat }
   | { type: 'decideEleven'; seat: Seat; play: boolean }
   | { type: 'nextHand' };
 export type GameEvent =
   | { type: 'handStarted'; dealer: Seat; vira: Card; manilha: Rank; special: Special; hands: (Card[] | null)[]; scores: [number, number] }
   | { type: 'elevenDecision'; team: Team }
   | { type: 'cardPlayed'; seat: Seat; card: Card }
+  | { type: 'folded'; seat: Seat }
   | { type: 'trickEnded'; winner: Seat | null }
   | { type: 'betRequested'; seat: Seat; stake: Stake }
   | { type: 'betRaised'; seat: Seat; stake: Stake }
@@ -43,6 +46,7 @@ export type GameEvent =
 export interface PlayerView {
   seat: Seat; phase: Phase; scores: [number, number]; special: Special;
   vira: Card | null; manilha: Rank | null; turn: Seat | null;
+  folded: boolean[]; // assentos que saíram da mão atual
   hands: (Card[] | null)[]; // visíveis ao assento; null = oculta (use handSizes)
   handSizes: number[]; table: Play[]; trickResults: TrickResult[];
   stake: Stake; pendingBet: PendingBet | null; legal: Action[]; winner: Team | null;

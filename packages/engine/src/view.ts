@@ -1,5 +1,5 @@
 import type { Action, Card, GameEvent, MatchState, PlayerView, Seat, Special, Team } from './types';
-import { IllegalActionError, requestBet, respondBet } from './hand';
+import { IllegalActionError, foldSeat, requestBet, respondBet } from './hand';
 
 const SEATS: Seat[] = [0, 1, 2, 3];
 
@@ -34,14 +34,15 @@ export function legalActions(state: MatchState, seat: Seat): Action[] {
       .filter((response) => allowed(() => respondBet(hand, seat, response)))
       .map((response) => ({ type: 'respondBet', seat, response }));
   }
-  if (hand.turn !== seat) return [];
+  const fold: Action[] = allowed(() => foldSeat(hand, seat)) ? [{ type: 'fold', seat }] : [];
+  if (hand.turn !== seat) return fold;
   const mine = hand.hands[seat] ?? [];
   const actions: Action[] =
     hand.special === 'iron'
       ? mine.map((_, slot) => ({ type: 'playBlind', seat, slot }))
       : mine.map((card) => ({ type: 'play', seat, card: { ...card } }));
   if (allowed(() => requestBet(hand, seat))) actions.push({ type: 'requestBet', seat });
-  return actions;
+  return [...actions, ...fold];
 }
 
 export function viewFor(state: MatchState, seat: Seat): PlayerView {
@@ -56,6 +57,7 @@ export function viewFor(state: MatchState, seat: Seat): PlayerView {
     vira: hand ? { ...hand.vira } : null,
     manilha: hand?.manilha ?? null,
     turn: live ? hand.turn : null,
+    folded: SEATS.map((s) => hand?.folded[s] ?? false),
     hands: SEATS.map((s) =>
       hand && canSee(seat, s, special, state.elevenTeam) ? (hand.hands[s] ?? []).map((c) => ({ ...c })) : null,
     ),
@@ -80,6 +82,7 @@ export function filterEvent(event: GameEvent, seat: Seat): GameEvent {
       return { ...event, hands };
     }
     case 'elevenDecision':
+    case 'folded':
     case 'cardPlayed':
     case 'trickEnded':
     case 'betRequested':
