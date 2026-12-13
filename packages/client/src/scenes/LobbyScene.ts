@@ -6,7 +6,7 @@ import { lobbySeatLine } from '../ui/seatNames';
 import { TableBackground } from '../ui/TableBackground';
 import { bigButton } from '../ui/bigButton';
 import { makeText } from '../ui/text';
-import { isCreator, startOnlineTable, untilShutdown, watchConnection, type OnlineSceneData } from './online';
+import { isCreator, leaveToMenu, startOnlineTable, untilShutdown, watchConnection, type OnlineSceneData } from './online';
 
 const ROW_Y = [300, 362, 424, 486] as const;
 const ROW = { x: 640, w: 620, h: 52 } as const;
@@ -58,8 +58,7 @@ export class LobbyScene extends Phaser.Scene {
   private leave(): void {
     if (this.leaving) return;
     this.leaving = true;
-    this.session.leave();
-    this.scene.start('Menu');
+    leaveToMenu(this, this.session);
   }
 
   private async start(): Promise<void> {

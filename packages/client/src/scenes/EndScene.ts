@@ -9,7 +9,7 @@ import { bigButton } from '../ui/bigButton';
 import { makeText } from '../ui/text';
 import { LOCAL_SEATS, victoryText } from '../ui/seatNames';
 import type { NetworkSession } from '../network/NetworkSession';
-import { isCreator, startOnlineTable, untilShutdown, watchConnection } from './online';
+import { isCreator, leaveToMenu, startOnlineTable, untilShutdown, watchConnection } from './online';
 
 /** Online: how long the result shows at least before a rematch already dealt takes over. */
 const MIN_RESULT_MS = 2500;
@@ -84,8 +84,7 @@ export class EndScene extends Phaser.Scene {
     bigButton(this, cx, 630, 'Sair da sala', () => {
       if (leaving) return;
       leaving = true;
-      session.leave();
-      this.scene.start('Menu');
+      leaveToMenu(this, session);
     }, { width: 240, height: 54, fontSize: 24 });
     render();
     untilShutdown(this, session.onRoomState(render), session.onUpdate(toTable));

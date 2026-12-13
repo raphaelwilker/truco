@@ -38,6 +38,12 @@ export function untilShutdown(scene: Phaser.Scene, ...unsubscribe: Array<() => v
   });
 }
 
+/** Leaves the room for good (the stored session is dropped) and goes back to the menu. */
+export function leaveToMenu(scene: Phaser.Scene, session: NetworkSession): void {
+  session.leave();
+  scene.scene.start('Menu');
+}
+
 /**
  * "Reconectando…" over the scene while the session gets its seat back; when the session is lost for good,
  * back to the menu with the reason.
@@ -46,11 +52,12 @@ export function watchConnection(scene: Phaser.Scene, session: NetworkSession): v
   const dim = scene.add.rectangle(STAGE.width / 2, STAGE.height / 2, STAGE.width, STAGE.height, 0x000000, 0.55).setDepth(900);
   dim.setInteractive(); // swallows clicks while reconnecting
   const label = makeText(scene, STAGE.width / 2, STAGE.height / 2 - 30, 'Reconectando…', 44, '#ffd24a').setStroke('#1a0f07', 8).setDepth(901);
-  // Giving up on the room: leave it for good (the stored session is dropped) and go back to the menu.
-  const leave = bigButton(scene, STAGE.width / 2, STAGE.height / 2 + 70, 'Sair', () => {
-    session.leave();
-    scene.scene.start('Menu');
-  }, { width: 200, height: 58, fontSize: 26 }).setDepth(902);
+  // Giving up on the room.
+  const leave = bigButton(scene, STAGE.width / 2, STAGE.height / 2 + 70, 'Sair', () => leaveToMenu(scene, session), {
+    width: 200,
+    height: 58,
+    fontSize: 26,
+  }).setDepth(902);
   const show = (on: boolean): void => {
     dim.setVisible(on);
     label.setVisible(on);
