@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { STAGE } from '../layout';
 import type { NetworkSession } from '../network/NetworkSession';
 import { seatDisplay } from '../ui/seatNames';
+import { bigButton } from '../ui/bigButton';
 import { makeText } from '../ui/text';
 import type { TableSceneData } from './TableScene';
 
@@ -44,10 +45,16 @@ export function untilShutdown(scene: Phaser.Scene, ...unsubscribe: Array<() => v
 export function watchConnection(scene: Phaser.Scene, session: NetworkSession): void {
   const dim = scene.add.rectangle(STAGE.width / 2, STAGE.height / 2, STAGE.width, STAGE.height, 0x000000, 0.55).setDepth(900);
   dim.setInteractive(); // swallows clicks while reconnecting
-  const label = makeText(scene, STAGE.width / 2, STAGE.height / 2, 'Reconectando…', 44, '#ffd24a').setStroke('#1a0f07', 8).setDepth(901);
+  const label = makeText(scene, STAGE.width / 2, STAGE.height / 2 - 30, 'Reconectando…', 44, '#ffd24a').setStroke('#1a0f07', 8).setDepth(901);
+  // Giving up on the room: leave it for good (the stored session is dropped) and go back to the menu.
+  const leave = bigButton(scene, STAGE.width / 2, STAGE.height / 2 + 70, 'Sair', () => {
+    session.leave();
+    scene.scene.start('Menu');
+  }, { width: 200, height: 58, fontSize: 26 }).setDepth(902);
   const show = (on: boolean): void => {
     dim.setVisible(on);
     label.setVisible(on);
+    leave.setVisible(on);
     if (on) dim.setInteractive();
     else dim.disableInteractive();
   };
