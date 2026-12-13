@@ -1,34 +1,50 @@
 import { randomBytes, randomInt } from 'node:crypto';
 import type { Server, Socket } from 'socket.io';
-import { mulberry32, type Action, type PlayerView, type Rng, type Seat, type Shuffler } from '@truco/engine';
-import type { Ack, ClientToServerEvents, ServerToClientEvents } from '@truco/protocol';
+import { mulberry32, type Seat, type Shuffler } from '@truco/engine';
+import type { Ack, ClientToServerEvents, GameUpdate, ServerToClientEvents } from '@truco/protocol';
 import type { Room } from '../rooms/Room';
 import { RoomRegistry } from '../rooms/RoomRegistry';
 import { generateRoomCode } from '../rooms/roomCode';
-import { MatchRunner } from '../game/MatchRunner';
+import { MatchRunner, type BotPolicy, type MatchTiming } from '../game/MatchRunner';
 import { describeError, type Scheduler } from '../game/scheduler';
+import {
+  ALREADY_IN_ROOM,
+  FIELD_CODE,
+  FIELD_NAME,
+  FIELD_SESSION,
+  INTERNAL_ERROR,
+  INVALID_SESSION,
+  MATCH_NOT_RUNNING,
+  NOT_IN_ROOM,
+  ROOM_GONE,
+  ROOM_NOT_FOUND,
+  TOO_MANY_ATTEMPTS,
+  TOO_MANY_MESSAGES,
+} from '../messages';
+import { ConnectionLimiter } from './connectionLimiter';
+import { BadInput, MAX_CODE_INPUT, MAX_NAME_INPUT, MAX_TOKEN_INPUT, requireObject, requireString } from './input';
+import { SlidingWindowCounter } from './rateLimit';
 
-export interface GameServerOptions {
+export { MAX_CONNECTIONS_PER_IP } from './connectionLimiter';
+
+export interface GameServerOptions extends MatchTiming {
   scheduler: Scheduler;
   shuffler: Shuffler;
-  botDelayMs: number;
-  partnerWaitMs: number;
-  nextHandDelayMs: number;
   roomTtlMs: number;
-  /** Most rooms at once (default 500). */
+  /** See RoomRegistryDeps.maxRooms. */
   maxRooms?: number;
   /** Take the client address from the first `x-forwarded-for` entry (behind a reverse proxy). */
   trustProxy?: boolean;
   /** Clock for rate limits and room idleness; injectable so tests don't wait. */
   now?: () => number;
   /** Bot policy override (tests). */
-  chooseBotAction?: (view: PlayerView, rng: Rng) => Action | null;
+  chooseBotAction?: BotPolicy;
 }
 
 type IoServer = Server<ClientToServerEvents, ServerToClientEvents>;
 type IoSocket = Socket<ClientToServerEvents, ServerToClientEvents>;
-type Result = Ack<Record<string, unknown>>;
-type AnyAck = (a: Result) => void;
+type HandlerResult = Ack<Record<string, unknown>>;
+type AckCallback = (a: HandlerResult) => void;
 
 interface Binding {
   code: string;
@@ -42,22 +58,19 @@ interface RoomEntry {
   sockets: Map<string, IoSocket>;
 }
 
-const MAX_NAME_INPUT = 100;
-const MAX_CODE_INPUT = 16;
-const MAX_TOKEN_INPUT = 100;
 /** Every client event counts against this per-socket budget. */
 export const MESSAGES_PER_SECOND = 40;
-const RATE_WINDOW_MS = 1000;
-export const MAX_CONNECTIONS_PER_IP = 20;
+const MESSAGE_WINDOW_MS = 1000;
 export const MAX_FAILED_ATTEMPTS_PER_MINUTE = 30;
 const ATTEMPT_WINDOW_MS = 60_000;
-export const TOO_MANY_ATTEMPTS = 'muitas tentativas, aguarde um minuto';
-const TOO_MANY_MESSAGES = 'Muitas mensagens por segundo. Aguarde um pouco.';
-const TOO_MANY_CONNECTIONS = 'Muitas conexões deste endereço.';
 /** Events whose failures count toward the per-IP guessing limit (room codes and tokens). */
 const GUARDED_EVENTS = new Set(['joinRoom', 'rejoin']);
-
-class BadInput extends Error {}
+const MIN_SWEEP_INTERVAL_MS = 10;
+const MAX_SWEEP_INTERVAL_MS = 30_000;
+/** Session tokens: 128 random bits, hex encoded. */
+const TOKEN_BYTES = 16;
+/** Bot randomness is not security sensitive; any 31-bit seed will do. */
+const BOT_SEED_RANGE = 2 ** 31;
 
 /** Runs `fn` after the current handler (so its ack goes out first), never letting it throw out of the loop. */
 function defer(label: string, fn: () => void): void {
@@ -70,23 +83,14 @@ function defer(label: string, fn: () => void): void {
   });
 }
 
-const isObject = (p: unknown): p is Record<string, unknown> => typeof p === 'object' && p !== null && !Array.isArray(p);
-
-function str(p: Record<string, unknown>, key: string, max: number, label: string): string {
-  const v = p[key];
-  if (typeof v !== 'string') throw new BadInput(`${label} inválido.`);
-  if (v.length > max) throw new BadInput(`${label} grande demais.`);
-  return v;
-}
-
-function payload(p: unknown): Record<string, unknown> {
-  if (!isObject(p)) throw new BadInput('Mensagem inválida.');
-  return p;
-}
-
-/** Keeps the timestamps still inside the window; returns the pruned list. */
-function recent(times: number[] | undefined, now: number, windowMs: number): number[] {
-  return (times ?? []).filter((t) => now - t < windowMs);
+/** socket.io passes the ack callback last; the payload, when present, comes first. */
+function splitPayloadAndAck(args: unknown[]): { payload: unknown; ack: AckCallback | null } {
+  const last = args[args.length - 1];
+  const first = args[0];
+  return {
+    payload: typeof first === 'function' ? undefined : first,
+    ack: typeof last === 'function' ? (last as AckCallback) : null,
+  };
 }
 
 /**
@@ -97,23 +101,24 @@ export class GameServer {
   private readonly registry: RoomRegistry;
   private readonly entries = new Map<string, RoomEntry>();
   private readonly bindings = new Map<string, Binding>(); // socket.id -> binding
-  private readonly messageTimes = new Map<string, number[]>(); // socket.id -> recent message timestamps
-  private readonly socketIps = new Map<string, string>(); // socket.id -> client address
-  private readonly connectionsPerIp = new Map<string, number>();
-  private readonly failedAttempts = new Map<string, number[]>(); // ip -> failed joinRoom/rejoin timestamps
-  private readonly now: () => number;
+  private readonly connections: ConnectionLimiter;
+  private readonly messages: SlidingWindowCounter; // per socket.id
+  private readonly failedAttempts: SlidingWindowCounter; // per client address
   private cancelSweep: (() => void) | null = null;
   private closed = false;
 
   constructor(private readonly io: IoServer, private readonly opts: GameServerOptions) {
-    this.now = opts.now ?? Date.now;
+    const now = opts.now ?? Date.now;
     this.registry = new RoomRegistry({
       randomCode: () => generateRoomCode(),
-      now: this.now,
+      now,
       ttlMs: opts.roomTtlMs,
       maxRooms: opts.maxRooms,
     });
-    io.use((socket, next) => this.admit(socket, next));
+    this.connections = new ConnectionLimiter({ trustProxy: opts.trustProxy ?? false });
+    this.messages = new SlidingWindowCounter(MESSAGE_WINDOW_MS, now);
+    this.failedAttempts = new SlidingWindowCounter(ATTEMPT_WINDOW_MS, now);
+    io.use((socket, next) => this.connections.admit(socket, next));
     io.on('connection', (socket) => this.onConnection(socket));
     this.armSweep();
   }
@@ -127,47 +132,9 @@ export class GameServer {
     this.entries.clear();
   }
 
-  private clientIp(socket: Socket): string {
-    if (this.opts.trustProxy) {
-      const header = socket.handshake.headers['x-forwarded-for'];
-      const value = Array.isArray(header) ? header[0] : header;
-      const first = value?.split(',')[0]?.trim();
-      if (first) return first;
-    }
-    return socket.handshake.address || 'unknown';
-  }
-
-  /** Connection middleware: at most MAX_CONNECTIONS_PER_IP open sockets per address. */
-  private admit(socket: Socket, next: (err?: Error) => void): void {
-    try {
-      const ip = this.clientIp(socket);
-      const open = this.connectionsPerIp.get(ip) ?? 0;
-      if (open >= MAX_CONNECTIONS_PER_IP) {
-        next(new Error(TOO_MANY_CONNECTIONS));
-        return;
-      }
-      this.connectionsPerIp.set(ip, open + 1);
-      this.socketIps.set(socket.id, ip);
-      let released = false;
-      // The transport closing covers both a normal disconnect and a socket that never finished connecting.
-      socket.conn.once('close', () => {
-        if (released) return;
-        released = true;
-        const n = (this.connectionsPerIp.get(ip) ?? 1) - 1;
-        if (n <= 0) this.connectionsPerIp.delete(ip);
-        else this.connectionsPerIp.set(ip, n);
-        this.socketIps.delete(socket.id);
-      });
-      next();
-    } catch (e) {
-      console.error('GameServer: admit failed:', describeError(e));
-      next(new Error('Erro interno do servidor.'));
-    }
-  }
-
   private armSweep(): void {
     if (this.closed) return;
-    const every = Math.max(10, Math.min(this.opts.roomTtlMs, 30_000));
+    const every = Math.max(MIN_SWEEP_INTERVAL_MS, Math.min(this.opts.roomTtlMs, MAX_SWEEP_INTERVAL_MS));
     this.cancelSweep = this.opts.scheduler.setTimeout(() => {
       this.sweep();
       this.armSweep();
@@ -177,12 +144,7 @@ export class GameServer {
   private sweep(): void {
     try {
       for (const code of this.registry.sweep()) this.dropRoom(code);
-      const now = this.now();
-      for (const [ip, times] of this.failedAttempts) {
-        const kept = recent(times, now, ATTEMPT_WINDOW_MS);
-        if (kept.length === 0) this.failedAttempts.delete(ip);
-        else this.failedAttempts.set(ip, kept);
-      }
+      this.failedAttempts.prune();
     } catch (e) {
       console.error('GameServer: sweep failed:', describeError(e));
     }
@@ -198,12 +160,10 @@ export class GameServer {
   }
 
   private onConnection(socket: IoSocket): void {
-    const on = (event: string, fn: (p: unknown) => Result) => {
+    const on = (event: string, fn: (p: unknown) => HandlerResult) => {
       (socket as unknown as Socket).on(event, (...args: unknown[]) => {
-        const last = args[args.length - 1];
-        const ack = typeof last === 'function' ? (last as AnyAck) : null;
-        const first = args[0];
-        const result = this.handle(socket, event, () => fn(typeof first === 'function' ? undefined : first));
+        const { payload, ack } = splitPayloadAndAck(args);
+        const result = this.handle(socket, event, () => fn(payload));
         if (!ack) return;
         try {
           ack(result);
@@ -213,9 +173,9 @@ export class GameServer {
       });
     };
 
-    on('createRoom', (p) => this.createRoom(socket, payload(p)));
-    on('joinRoom', (p) => this.joinRoom(socket, payload(p)));
-    on('rejoin', (p) => this.rejoin(socket, payload(p)));
+    on('createRoom', (p) => this.createRoom(socket, requireObject(p)));
+    on('joinRoom', (p) => this.joinRoom(socket, requireObject(p)));
+    on('rejoin', (p) => this.rejoin(socket, requireObject(p)));
     on('leaveRoom', () => this.leaveRoom(socket));
     on('startMatch', () => this.startMatch(socket));
     on('rematch', () => this.rematch(socket));
@@ -223,64 +183,54 @@ export class GameServer {
     socket.on('disconnect', () => {
       try {
         this.detach(socket);
-        this.messageTimes.delete(socket.id);
+        this.messages.delete(socket.id);
       } catch (e) {
         console.error('GameServer: disconnect failed:', describeError(e));
       }
     });
   }
 
-  /** Rate limits, then runs the handler; never throws. */
-  private handle(socket: IoSocket, event: string, run: () => Result): Result {
+  /** Applies the per-socket and per-address limits, then runs the handler; never throws. */
+  private handle(socket: IoSocket, event: string, run: () => HandlerResult): HandlerResult {
     try {
-      if (!this.allowMessage(socket.id)) return { ok: false, reason: TOO_MANY_MESSAGES };
-      const guarded = GUARDED_EVENTS.has(event);
-      const ip = this.socketIps.get(socket.id) ?? 'unknown';
-      if (guarded && this.failuresOf(ip).length >= MAX_FAILED_ATTEMPTS_PER_MINUTE) {
-        return { ok: false, reason: TOO_MANY_ATTEMPTS };
-      }
-      let result: Result;
-      try {
-        result = run();
-      } catch (e) {
-        if (!(e instanceof BadInput)) console.error(`GameServer: ${event} failed:`, describeError(e));
-        result = { ok: false, reason: e instanceof BadInput ? e.message : 'Erro interno do servidor.' };
-      }
-      if (guarded && !result.ok) this.failedAttempts.set(ip, [...this.failuresOf(ip), this.now()]);
+      if (!this.messages.tryRecord(socket.id, MESSAGES_PER_SECOND)) return { ok: false, reason: TOO_MANY_MESSAGES };
+      if (!GUARDED_EVENTS.has(event)) return this.runHandler(event, run);
+      const ip = this.connections.ipOf(socket.id);
+      if (this.isAttemptLimited(ip)) return { ok: false, reason: TOO_MANY_ATTEMPTS };
+      const result = this.runHandler(event, run);
+      if (!result.ok) this.failedAttempts.record(ip);
       return result;
     } catch (e) {
       console.error(`GameServer: ${event} failed:`, describeError(e));
-      return { ok: false, reason: 'Erro interno do servidor.' };
+      return { ok: false, reason: INTERNAL_ERROR };
     }
   }
 
-  private failuresOf(ip: string): number[] {
-    const kept = recent(this.failedAttempts.get(ip), this.now(), ATTEMPT_WINDOW_MS);
-    if (kept.length === 0) this.failedAttempts.delete(ip);
-    else this.failedAttempts.set(ip, kept);
-    return kept;
+  /** Runs a handler, turning BadInput into its reason and any other exception into INTERNAL_ERROR. */
+  private runHandler(event: string, run: () => HandlerResult): HandlerResult {
+    try {
+      return run();
+    } catch (e) {
+      if (e instanceof BadInput) return { ok: false, reason: e.message };
+      console.error(`GameServer: ${event} failed:`, describeError(e));
+      return { ok: false, reason: INTERNAL_ERROR };
+    }
   }
 
-  /** Sliding window: at most MESSAGES_PER_SECOND client events per socket in any second. */
-  private allowMessage(socketId: string): boolean {
-    const now = this.now();
-    const times = recent(this.messageTimes.get(socketId), now, RATE_WINDOW_MS);
-    const allowed = times.length < MESSAGES_PER_SECOND;
-    if (allowed) times.push(now);
-    this.messageTimes.set(socketId, times);
-    return allowed;
+  private isAttemptLimited(ip: string): boolean {
+    return this.failedAttempts.count(ip) >= MAX_FAILED_ATTEMPTS_PER_MINUTE;
   }
 
   private newToken(): string {
-    return randomBytes(16).toString('hex');
+    return randomBytes(TOKEN_BYTES).toString('hex');
   }
 
   private requireFree(socket: IoSocket): void {
-    if (this.bindings.has(socket.id)) throw new BadInput('Você já está em uma sala.');
+    if (this.bindings.has(socket.id)) throw new BadInput(ALREADY_IN_ROOM);
   }
 
-  private createRoom(socket: IoSocket, p: Record<string, unknown>): Result {
-    const name = str(p, 'name', MAX_NAME_INPUT, 'Nome');
+  private createRoom(socket: IoSocket, p: Record<string, unknown>): HandlerResult {
+    const name = requireString(p, 'name', MAX_NAME_INPUT, FIELD_NAME);
     this.requireFree(socket);
     const created = this.registry.create();
     if (!created.ok) return created;
@@ -297,12 +247,12 @@ export class GameServer {
     return { ok: true, code: room.code, token: joined.token, seat: joined.seat };
   }
 
-  private joinRoom(socket: IoSocket, p: Record<string, unknown>): Result {
-    const code = str(p, 'code', MAX_CODE_INPUT, 'Código');
-    const name = str(p, 'name', MAX_NAME_INPUT, 'Nome');
+  private joinRoom(socket: IoSocket, p: Record<string, unknown>): HandlerResult {
+    const code = requireString(p, 'code', MAX_CODE_INPUT, FIELD_CODE);
+    const name = requireString(p, 'name', MAX_NAME_INPUT, FIELD_NAME);
     this.requireFree(socket);
     const entry = this.entryFor(code);
-    if (!entry) return { ok: false, reason: 'Sala não encontrada.' };
+    if (!entry) return { ok: false, reason: ROOM_NOT_FOUND };
     const joined = entry.room.join(name, () => this.newToken());
     if (!joined.ok) return joined;
     this.bind(socket, entry, joined.token);
@@ -310,17 +260,15 @@ export class GameServer {
     return { ok: true, code: entry.room.code, token: joined.token, seat: joined.seat };
   }
 
-  private rejoin(socket: IoSocket, p: Record<string, unknown>): Result {
-    const code = str(p, 'code', MAX_CODE_INPUT, 'Código');
-    const token = str(p, 'token', MAX_TOKEN_INPUT, 'Sessão');
+  private rejoin(socket: IoSocket, p: Record<string, unknown>): HandlerResult {
+    const code = requireString(p, 'code', MAX_CODE_INPUT, FIELD_CODE);
+    const token = requireString(p, 'token', MAX_TOKEN_INPUT, FIELD_SESSION);
     const entry = this.entryFor(code);
-    if (!entry) return { ok: false, reason: 'Sala não encontrada. Ela pode ter sido encerrada.' };
+    if (!entry) return { ok: false, reason: ROOM_GONE };
     const seat = token === '' ? null : entry.room.seatOf(token);
-    if (seat === null) return { ok: false, reason: 'Sessão inválida para esta sala.' };
+    if (seat === null) return { ok: false, reason: INVALID_SESSION };
     const current = this.bindings.get(socket.id);
-    if (current && !(current.code === entry.room.code && current.token === token)) {
-      throw new BadInput('Você já está em uma sala.');
-    }
+    if (current && !(current.code === entry.room.code && current.token === token)) throw new BadInput(ALREADY_IN_ROOM);
     // Take the seat over: drop the old socket's binding first so its disconnect handler is a no-op.
     const old = entry.sockets.get(token);
     if (old && old.id !== socket.id) {
@@ -335,7 +283,7 @@ export class GameServer {
     if (runner) {
       // After the ack, so the client learns its seat before the view arrives.
       defer('rejoin update', () => {
-        if (entry.sockets.get(token) === socket && entry.runner === runner) {
+        if (this.holdsSeat(entry, token, socket) && entry.runner === runner) {
           socket.emit('update', { view: runner.viewFor(seat), events: [] });
         }
       });
@@ -343,47 +291,45 @@ export class GameServer {
     return { ok: true, seat };
   }
 
-  private leaveRoom(socket: IoSocket): Result {
+  private leaveRoom(socket: IoSocket): HandlerResult {
     this.detach(socket);
     return { ok: true };
   }
 
-  private startMatch(socket: IoSocket): Result {
+  private startMatch(socket: IoSocket): HandlerResult {
     const { entry, binding } = this.requireBinding(socket);
     const begun = entry.room.begin(binding.token);
     if (!begun.ok) return begun;
-    const runner = this.createRunner(entry);
-    entry.runner = runner;
+    this.startFreshRunner(entry);
     this.broadcastRoom(entry);
-    defer('start', () => runner.start());
     return { ok: true };
   }
 
-  private rematch(socket: IoSocket): Result {
+  private rematch(socket: IoSocket): HandlerResult {
     const { entry, binding } = this.requireBinding(socket);
     const restarted = entry.room.restart(binding.token);
     if (!restarted.ok) return restarted;
     this.broadcastRoom(entry);
     const runner = entry.runner;
-    if (runner && !runner.isStopped()) {
-      defer('restart', () => runner.restart());
-    } else {
-      // The previous match was stopped by an error: start a fresh one in the same seats.
-      const fresh = this.createRunner(entry);
-      entry.runner = fresh;
-      defer('start', () => fresh.start());
-    }
+    if (runner && !runner.isStopped()) defer('restart', () => runner.restart());
+    // The previous match was stopped by an error: start a fresh one in the same seats.
+    else this.startFreshRunner(entry);
     return { ok: true };
   }
 
-  private action(socket: IoSocket, p: unknown): Result {
+  private action(socket: IoSocket, p: unknown): HandlerResult {
     const { entry, binding } = this.requireBinding(socket);
-    const body = payload(p);
+    const body = requireObject(p);
     const seat = entry.room.seatOf(binding.token);
-    if (seat === null || !entry.runner || entry.room.phase === 'lobby') {
-      return { ok: false, reason: 'A partida não está em andamento.' };
-    }
+    if (seat === null || !entry.runner || entry.room.phase === 'lobby') return { ok: false, reason: MATCH_NOT_RUNNING };
     return entry.runner.submit(seat, body.action);
+  }
+
+  /** New runner for the room; it deals after the current handler's ack has gone out. */
+  private startFreshRunner(entry: RoomEntry): void {
+    const runner = this.createRunner(entry);
+    entry.runner = runner;
+    defer('start', () => runner.start());
   }
 
   private createRunner(entry: RoomEntry): MatchRunner {
@@ -391,36 +337,45 @@ export class GameServer {
     const runner: MatchRunner = new MatchRunner({
       shuffler: this.opts.shuffler,
       scheduler: this.opts.scheduler,
-      botRng: mulberry32(randomInt(2 ** 31)),
+      botRng: mulberry32(randomInt(BOT_SEED_RANGE)),
       botDelayMs: this.opts.botDelayMs,
       partnerWaitMs: this.opts.partnerWaitMs,
       nextHandDelayMs: this.opts.nextHandDelayMs,
       chooseBotAction: this.opts.chooseBotAction,
       isHuman: (seat) => seatInfo(seat)?.kind === 'human',
       isConnected: (seat) => seatInfo(seat)?.connected === true,
-      emit: (seat, update) => {
-        this.socketForSeat(entry, seat)?.emit('update', update);
-        if (update.view.phase === 'matchOver' && entry.room.phase === 'playing') {
-          // After the runner has sent the final update to every seat.
-          queueMicrotask(() => {
-            try {
-              if (entry.room.phase !== 'playing' || entry.runner?.phase !== 'matchOver') return;
-              entry.room.finish();
-              this.broadcastRoom(entry);
-            } catch (e) {
-              console.error('GameServer: finish failed:', describeError(e));
-            }
-          });
-        }
-      },
-      onError: () => {
-        // The runner stopped itself; park the room where the creator can start a fresh match.
-        if (entry.runner !== runner || this.entries.get(entry.room.code) !== entry) return;
-        entry.room.finish();
-        this.broadcastRoom(entry);
-      },
+      emit: (seat, update) => this.emitUpdate(entry, seat, update),
+      onError: () => this.onRunnerError(entry, runner),
     });
     return runner;
+  }
+
+  private emitUpdate(entry: RoomEntry, seat: Seat, update: GameUpdate): void {
+    this.socketForSeat(entry, seat)?.emit('update', update);
+    if (update.view.phase === 'matchOver' && entry.room.phase === 'playing') {
+      // After the runner has sent the final update to every seat.
+      queueMicrotask(() => this.finishRoomIfMatchOver(entry));
+    }
+  }
+
+  private finishRoomIfMatchOver(entry: RoomEntry): void {
+    try {
+      if (entry.room.phase !== 'playing' || entry.runner?.phase !== 'matchOver') return;
+      this.finishRoom(entry);
+    } catch (e) {
+      console.error('GameServer: finish failed:', describeError(e));
+    }
+  }
+
+  /** The runner stopped itself after an error; park the room where the creator can start a fresh match. */
+  private onRunnerError(entry: RoomEntry, runner: MatchRunner): void {
+    if (entry.runner !== runner || this.entries.get(entry.room.code) !== entry) return;
+    this.finishRoom(entry);
+  }
+
+  private finishRoom(entry: RoomEntry): void {
+    entry.room.finish();
+    this.broadcastRoom(entry);
   }
 
   private socketForSeat(entry: RoomEntry, seat: Seat): IoSocket | undefined {
@@ -433,10 +388,15 @@ export class GameServer {
     return room ? this.entries.get(room.code) : undefined;
   }
 
+  /** Whether `socket` is the one connection currently holding `token`'s seat. */
+  private holdsSeat(entry: RoomEntry | undefined, token: string, socket: IoSocket): boolean {
+    return entry?.sockets.get(token) === socket;
+  }
+
   private requireBinding(socket: IoSocket): { entry: RoomEntry; binding: Binding } {
     const binding = this.bindings.get(socket.id);
     const entry = binding && this.entries.get(binding.code);
-    if (!binding || !entry || entry.sockets.get(binding.token) !== socket) throw new BadInput('Você não está em uma sala.');
+    if (!binding || !entry || !this.holdsSeat(entry, binding.token, socket)) throw new BadInput(NOT_IN_ROOM);
     return { entry, binding };
   }
 
@@ -451,7 +411,7 @@ export class GameServer {
     if (!binding) return null;
     this.bindings.delete(socket.id);
     const entry = this.entries.get(binding.code);
-    if (entry?.sockets.get(binding.token) === socket) entry.sockets.delete(binding.token);
+    if (entry && this.holdsSeat(entry, binding.token, socket)) entry.sockets.delete(binding.token);
     return binding;
   }
 
@@ -460,9 +420,9 @@ export class GameServer {
     const binding = this.bindings.get(socket.id);
     if (!binding) return;
     const entry = this.entries.get(binding.code);
-    const holdsSeat = entry?.sockets.get(binding.token) === socket;
+    const heldSeat = this.holdsSeat(entry, binding.token, socket);
     this.unbind(socket);
-    if (!entry || !holdsSeat) return;
+    if (!entry || !heldSeat) return;
     const { room } = entry;
     if (room.phase === 'lobby') {
       room.leaveLobby(binding.token);

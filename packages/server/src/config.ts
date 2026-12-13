@@ -1,4 +1,5 @@
 const DEFAULT_PORT = 3001;
+const MAX_PORT = 65535;
 const PAGES_ORIGIN = 'https://raphaelwilker.github.io';
 const DEV_ORIGIN = 'http://localhost:5173';
 
@@ -12,7 +13,7 @@ export interface ServerEnvConfig {
 function readPort(raw: string | undefined): number {
   if (raw === undefined || raw.trim() === '') return DEFAULT_PORT;
   const port = Number(raw);
-  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`PORT inválida: ${raw}`);
+  if (!Number.isInteger(port) || port < 0 || port > MAX_PORT) throw new Error(`PORT inválida: ${raw}`);
   return port;
 }
 

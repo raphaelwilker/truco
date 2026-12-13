@@ -1,29 +1,27 @@
 import { createServer as createHttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Server } from 'socket.io';
-import type { Action, PlayerView, Rng, Shuffler } from '@truco/engine';
+import type { Shuffler } from '@truco/engine';
 import type { ClientToServerEvents, ServerToClientEvents } from '@truco/protocol';
 import { cryptoShuffler } from '../game/cryptoShuffler';
 import { realScheduler, type Scheduler } from '../game/scheduler';
+import type { BotPolicy, MatchTiming } from '../game/MatchRunner';
 import { GameServer } from './gameServer';
 
-export interface GameServerConfig {
+export interface GameServerConfig extends Partial<MatchTiming> {
   port: number;
   corsOrigin: string | string[];
   scheduler?: Scheduler;
-  botDelayMs?: number;
-  partnerWaitMs?: number;
-  nextHandDelayMs?: number;
   roomTtlMs?: number;
   shuffler?: Shuffler;
-  /** Most rooms at once (default 500). */
+  /** See RoomRegistryDeps.maxRooms. */
   maxRooms?: number;
-  /** Use the first `x-forwarded-for` entry as the client address (default false; main.ts turns it on for Render). */
+  /** Use the first `x-forwarded-for` entry as the client address (default false; config.ts readConfig turns it on). */
   trustProxy?: boolean;
   /** Clock for rate limits and room idleness (tests). */
   now?: () => number;
   /** Bot policy override (tests). */
-  chooseBotAction?: (view: PlayerView, rng: Rng) => Action | null;
+  chooseBotAction?: BotPolicy;
 }
 
 export const DEFAULT_BOT_DELAY_MS = 700;
