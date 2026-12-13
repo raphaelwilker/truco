@@ -1,0 +1,16 @@
+{
+  "name": "@truco/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@truco/engine": "*",
+    "@truco/protocol": "*"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12"
+  }
+}

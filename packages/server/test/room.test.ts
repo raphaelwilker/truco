@@ -1,0 +1,110 @@
+import { describe, expect, it } from 'vitest';
+import { Room } from '../src/rooms/Room';
+
+function counter() {
+  let n = 0;
+  return () => `t${n++}`;
+}
+
+function joined(count: number) {
+  const room = new Room('BCDF');
+  const nt = counter();
+  const toks: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const r = room.join(`P${i}`, nt);
+    if ('error' in r) throw new Error(r.error);
+    toks.push(r.token);
+  }
+  return { room, toks, nt };
+}
+
+describe('Room.join', () => {
+  it('atribui assentos 0..3 em ordem e recusa o 5o', () => {
+    const { room, nt } = joined(4);
+    expect(room.snapshot().seats.map((s) => s.name)).toEqual(['P0', 'P1', 'P2', 'P3']);
+    expect(room.join('X', nt)).toHaveProperty('error');
+  });
+  it('seats em ordem e criador e assento 0', () => {
+    const room = new Room('BCDF');
+    const nt = counter();
+    expect(room.join('A', nt)).toEqual({ seat: 0, token: 't0' });
+    expect(room.join('B', nt)).toEqual({ seat: 1, token: 't1' });
+    expect(room.snapshot().creatorSeat).toBe(0);
+  });
+  it('recusa entrada depois do inicio', () => {
+    const { room, toks, nt } = joined(2);
+    room.begin(toks[0]!);
+    expect(room.join('X', nt)).toHaveProperty('error');
+  });
+  it('normaliza o nome', () => {
+    const room = new Room('BCDF');
+    const nt = counter();
+    room.join('  ' + 'a'.repeat(30) + '  ', nt);
+    room.join('   ', nt);
+    const names = room.snapshot().seats.map((s) => s.name);
+    expect(names[0]).toBe('a'.repeat(12));
+    expect(names[1]).toBe('Jogador');
+  });
+  it('snapshot nunca vaza tokens', () => {
+    const { room } = joined(2);
+    expect(JSON.stringify(room.snapshot())).not.toMatch(/t0|t1/);
+  });
+});
+
+describe('Room.begin', () => {
+  it('so o criador inicia', () => {
+    const { room, toks } = joined(2);
+    expect(room.begin(toks[1]!)).toHaveProperty('error');
+    expect(room.phase).toBe('lobby');
+  });
+  it('vagas vazias viram bot', () => {
+    const { room, toks } = joined(2);
+    expect(room.begin(toks[0]!)).toEqual({ ok: true });
+    expect(room.phase).toBe('playing');
+    expect(room.snapshot().seats.map((s) => s.kind)).toEqual(['human', 'human', 'bot', 'bot']);
+  });
+});
+
+describe('Room.leaveLobby', () => {
+  it('sobe quem vinha depois e o proximo assume o ultimo', () => {
+    const { room, toks, nt } = joined(3);
+    room.leaveLobby(toks[1]!);
+    expect(room.seatOf(toks[2]!)).toBe(1);
+    expect(room.seatOf(toks[0]!)).toBe(0);
+    expect(room.seatOf(toks[1]!)).toBeNull();
+    expect(room.snapshot().seats.map((s) => s.name)).toEqual(['P0', 'P2', '', '']);
+    expect(room.join('N', nt)).toMatchObject({ seat: 2 });
+  });
+  it('criador saindo passa o papel ao assento 0 que sobrou', () => {
+    const { room, toks } = joined(3);
+    room.leaveLobby(toks[0]!);
+    expect(room.creatorToken()).toBe(toks[1]);
+    expect(room.snapshot().creatorSeat).toBe(0);
+  });
+});
+
+describe('Room.restart / markConnected / isIdle', () => {
+  it('restart so em finished e so pelo criador', () => {
+    const { room, toks } = joined(2);
+    room.begin(toks[0]!);
+    expect(room.restart(toks[0]!)).toHaveProperty('error');
+    room.finish();
+    expect(room.phase).toBe('finished');
+    expect(room.restart(toks[1]!)).toHaveProperty('error');
+    expect(room.restart(toks[0]!)).toEqual({ ok: true });
+    expect(room.phase).toBe('playing');
+  });
+  it('markConnected com token desconhecido devolve null', () => {
+    const { room, toks } = joined(2);
+    expect(room.markConnected('nope', true)).toBeNull();
+    expect(room.markConnected(toks[1]!, false)).toBe(1);
+    expect(room.snapshot().seats[1]!.connected).toBe(false);
+  });
+  it('isIdle quando nenhum humano conectado', () => {
+    const { room, toks } = joined(2);
+    expect(room.isIdle()).toBe(false);
+    room.markConnected(toks[0]!, false);
+    room.markConnected(toks[1]!, false);
+    expect(room.isIdle()).toBe(true);
+  });
+});

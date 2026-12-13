@@ -1,0 +1,34 @@
+import type { GameEvent, PlayerView, Seat } from '@truco/engine';
+
+export type Ack<T = {}> = ({ ok: true } & T) | { ok: false; reason: string };
+
+export interface RoomSeatInfo {
+  seat: Seat;
+  name: string;
+  kind: 'human' | 'bot' | 'empty';
+  connected: boolean;
+}
+
+export interface RoomSnapshot {
+  code: string;
+  phase: 'lobby' | 'playing' | 'finished';
+  creatorSeat: Seat;
+  seats: RoomSeatInfo[];
+}
+
+type JoinAck = (a: Ack<{ code: string; token: string; seat: Seat }>) => void;
+
+export interface ClientToServerEvents {
+  createRoom(p: { name: string }, ack: JoinAck): void;
+  joinRoom(p: { code: string; name: string }, ack: JoinAck): void;
+  rejoin(p: { code: string; token: string }, ack: (a: Ack<{ seat: Seat }>) => void): void;
+  leaveRoom(ack?: (a: Ack) => void): void;
+  startMatch(ack: (a: Ack) => void): void;
+  rematch(ack: (a: Ack) => void): void;
+  action(p: { action: unknown }, ack: (a: Ack) => void): void;
+}
+
+export interface ServerToClientEvents {
+  roomState(s: RoomSnapshot): void;
+  update(u: { view: PlayerView; events: GameEvent[] }): void;
+}
