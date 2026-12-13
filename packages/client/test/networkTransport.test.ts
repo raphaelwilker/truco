@@ -1,54 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMatch, viewFor, type Action, type PlayerView, type Seat } from '@truco/engine';
 import type { GameUpdate } from '@truco/protocol';
-import { NetworkSession, type SessionSocket } from '../src/network/NetworkSession';
+import { NetworkSession } from '../src/network/NetworkSession';
+import { FakeSocket } from './fakeSocket';
 import { ACK_TIMEOUT_MS } from '../src/network/NetworkTransport';
-
-type Handler = (...args: unknown[]) => void;
-
-/** Minimal stand-in for a socket.io client socket: records emits, lets the test fire server events. */
-class FakeSocket implements SessionSocket {
-  connected = false;
-  readonly emitted: Array<{ event: string; args: unknown[] }> = [];
-  private handlers = new Map<string, Handler[]>();
-
-  on(event: string, fn: Handler): this {
-    this.handlers.set(event, [...(this.handlers.get(event) ?? []), fn]);
-    return this;
-  }
-  off(event: string, fn?: Handler): this {
-    if (!fn) this.handlers.delete(event);
-    else this.handlers.set(event, (this.handlers.get(event) ?? []).filter((h) => h !== fn));
-    return this;
-  }
-  emit(event: string, ...args: unknown[]): this {
-    this.emitted.push({ event, args });
-    return this;
-  }
-  connect(): this {
-    this.connected = true;
-    this.fire('connect');
-    return this;
-  }
-  disconnect(): this {
-    this.connected = false;
-    this.fire('disconnect', 'io client disconnect');
-    return this;
-  }
-  fire(event: string, ...args: unknown[]): void {
-    for (const h of [...(this.handlers.get(event) ?? [])]) h(...args);
-  }
-  listenerCount(event: string): number {
-    return this.handlers.get(event)?.length ?? 0;
-  }
-  /** The ack callback of the last emit of `event`. */
-  lastAck(event: string): (a: unknown) => void {
-    const e = [...this.emitted].reverse().find((x) => x.event === event);
-    const cb = e?.args[e.args.length - 1];
-    if (typeof cb !== 'function') throw new Error(`no ack for ${event}`);
-    return cb as (a: unknown) => void;
-  }
-}
 
 /** A real update as the server sends it to `seat`. */
 function serverUpdate(seat: Seat, seed = 1): GameUpdate {

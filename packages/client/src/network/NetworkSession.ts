@@ -3,7 +3,7 @@ import type { Action, Seat } from '@truco/engine';
 import type { Ack, ClientToServerEvents, GameUpdate, RoomStateMessage, ServerToClientEvents } from '@truco/protocol';
 import { ACK_TIMEOUT_MS, NetworkTransport, type TransportLink } from './NetworkTransport';
 import { serverUrl } from './serverUrl';
-import { clearSession, saveSession } from './storedSession';
+import { clearSession, loadSession, saveSession } from './storedSession';
 
 /**
  * The part of a socket.io client socket the session uses (a fake one in tests). The real socket is
@@ -37,6 +37,14 @@ type JoinResult = Ack<{ code: string; token: string; seat: Seat }>;
 const MAX_UNCLAIMED = 64;
 const LOST_CONNECTION = 'conexão com o servidor perdida';
 const NO_ANSWER = 'o servidor não respondeu';
+const NOT_CONNECTED = 'sem conexão com o servidor';
+/** After a drop, how long "Reconectando…" may last before the session gives up. */
+export const RECONNECT_GIVE_UP_MS = 30_000;
+const GAVE_UP = 'Não foi possível reconectar ao servidor.';
+const TAKEN_OVER = 'Sua vaga na sala foi aberta em outra aba ou janela.';
+
+/** The connection as the scenes show it: in the room, trying to get back in, or out for good (with why). */
+export type SessionStatus = { kind: 'online' } | { kind: 'reconnecting' } | { kind: 'lost'; reason: string };
 
 function defaultSocket(): SessionSocket {
   const socket: Socket<ServerToClientEvents, ClientToServerEvents> = io(serverUrl(), { autoConnect: false });
@@ -48,6 +56,13 @@ function defaultSocket(): SessionSocket {
 export class NetworkSession implements TransportLink {
   /** This player's server seat (from acks and `roomState`), or null outside a room. */
   seat: Seat | null = null;
+  /** The latest `roomState` (scenes opened later read the room from here). */
+  lastRoom: RoomStateMessage | null = null;
+  private _status: SessionStatus = { kind: 'online' };
+  /** The room this session holds a seat in, so a dropped connection can `rejoin` it. */
+  private membership: { code: string; token: string } | null = null;
+  private giveUpTimer: ReturnType<typeof setTimeout> | null = null;
+  private statusListeners: Array<(s: SessionStatus) => void> = [];
   private socket: SessionSocket | null = null;
   private readonly factory: () => SessionSocket;
   private roomStateListeners: Array<(s: RoomStateMessage) => void> = [];
@@ -64,6 +79,20 @@ export class NetworkSession implements TransportLink {
 
   get connected(): boolean {
     return this.socket?.connected ?? false;
+  }
+
+  get status(): SessionStatus {
+    return this._status;
+  }
+
+  /** Code of the room this session is in, or null. */
+  get code(): string | null {
+    return this.membership?.code ?? null;
+  }
+
+  /** Updates waiting for a table transport to claim them. */
+  get hasUnclaimedUpdates(): boolean {
+    return this.unclaimed.length > 0;
   }
 
   /** Connects (once); rejects if the first attempt fails. */
@@ -104,7 +133,10 @@ export class NetworkSession implements TransportLink {
 
   async rejoin(code: string, token: string): Promise<Ack<{ seat: Seat }>> {
     const a = await this.request('rejoin', { code, token });
-    if (a.ok) this.seat = a.seat;
+    if (a.ok) {
+      this.seat = a.seat;
+      this.membership = { code: code.trim().toUpperCase(), token };
+    }
     return a;
   }
 
@@ -118,12 +150,29 @@ export class NetworkSession implements TransportLink {
 
   /** Leaves the room for good: tells the server, disconnects and forgets the stored session. */
   leave(): void {
+    this.forgetRoom();
     const socket = this.socket;
     if (socket?.connected) socket.emit('leaveRoom');
     socket?.disconnect();
     clearSession();
     this.seat = null;
     this.unclaimed = [];
+  }
+
+  /** Drops the connection but keeps the stored session (it can be resumed from the menu). */
+  close(): void {
+    this.forgetRoom();
+    this.socket?.disconnect();
+  }
+
+  onStatus(cb: (s: SessionStatus) => void): () => void {
+    this.statusListeners.push(cb);
+    return () => (this.statusListeners = this.statusListeners.filter((x) => x !== cb));
+  }
+
+  /** Dev/test only: closes the underlying transport as a network failure would, so socket.io reconnects. */
+  debugDropConnection(): void {
+    (this.socket as { io?: { engine?: { close(): void } } } | null)?.io?.engine?.close();
   }
 
   onRoomState(cb: (s: RoomStateMessage) => void): () => void {
@@ -166,6 +215,7 @@ export class NetworkSession implements TransportLink {
   private enterRoom(a: { code: string; token: string; seat: Seat }, name: string): void {
     this.seat = a.seat;
     this.unclaimed = [];
+    this.membership = { code: a.code, token: a.token };
     saveSession({ code: a.code, token: a.token, name });
   }
 
@@ -173,15 +223,68 @@ export class NetworkSession implements TransportLink {
     const socket = this.factory();
     this.socket = socket;
     socket.on('roomState', (s: RoomStateMessage) => {
+      // A match starting (also a rematch) makes whatever the previous one left unclaimed stale.
+      if (s.phase === 'playing' && this.lastRoom?.phase !== 'playing') this.unclaimed = [];
+      this.lastRoom = s;
       this.seat = s.yourSeat;
       this.notify(this.roomStateListeners, s);
     });
     socket.on('update', (u: GameUpdate) => this.onServerUpdate(u));
     socket.on('disconnect', (reason: string) => {
       for (const settle of [...this.pendingAcks]) settle(LOST_CONNECTION);
+      this.onDropped(String(reason));
       this.notify(this.disconnectListeners, String(reason));
     });
+    socket.on('connect', () => this.onConnected());
     return socket;
+  }
+
+  private onDropped(reason: string): void {
+    if (!this.membership || reason === 'io client disconnect') return;
+    // The server closed this connection itself: another tab took the seat over. Rejoining would steal it back.
+    if (reason === 'io server disconnect') return this.lose(TAKEN_OVER);
+    if (this._status.kind === 'reconnecting') return;
+    this.giveUpTimer = setTimeout(() => this.lose(GAVE_UP), RECONNECT_GIVE_UP_MS);
+    this.setStatus({ kind: 'reconnecting' });
+  }
+
+  /** socket.io reconnected on its own: the new connection holds no seat until it rejoins. */
+  private onConnected(): void {
+    const room = this.membership;
+    if (!room || this._status.kind !== 'reconnecting') return;
+    void this.rejoin(room.code, room.token).then((a) => {
+      if (this.membership?.token !== room.token) return; // left or lost meanwhile
+      if (a.ok) {
+        this.clearGiveUp();
+        this.setStatus({ kind: 'online' });
+      } else if (!this.socket?.connected) {
+        // Fell again before the answer: the next reconnection tries again.
+      } else {
+        if (a.reason !== NO_ANSWER && loadSession()?.token === room.token) clearSession();
+        this.lose(a.reason);
+      }
+    });
+  }
+
+  private lose(reason: string): void {
+    this.forgetRoom();
+    this.socket?.disconnect();
+    this.setStatus({ kind: 'lost', reason });
+  }
+
+  private forgetRoom(): void {
+    this.membership = null;
+    this.clearGiveUp();
+  }
+
+  private clearGiveUp(): void {
+    if (this.giveUpTimer !== null) clearTimeout(this.giveUpTimer);
+    this.giveUpTimer = null;
+  }
+
+  private setStatus(s: SessionStatus): void {
+    this._status = s;
+    this.notify(this.statusListeners, s);
   }
 
   private onServerUpdate(u: GameUpdate): void {
@@ -208,7 +311,7 @@ export class NetworkSession implements TransportLink {
   private request<E extends keyof C2S>(event: E, ...payload: PayloadArgs<E>): Promise<AckResult<E>> {
     type R = AckResult<E>;
     const socket = this.socket;
-    if (!socket?.connected) return Promise.resolve({ ok: false, reason: 'sem conexão com o servidor' } as R);
+    if (!socket?.connected) return Promise.resolve({ ok: false, reason: NOT_CONNECTED } as R);
     return new Promise<R>((resolve) => {
       let done = false;
       const settle = (r: R): void => {
