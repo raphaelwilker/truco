@@ -171,11 +171,14 @@ async function playUntil(pages, done, label, ms = 120000) {
   throw new Error(`${label}: timeout`);
 }
 
-const ctxA = await browser.newContext({ viewport: { width: 1280, height: 720 } });
-const ctxB = await browser.newContext({ viewport: { width: 1280, height: 720 } });
-try {
-  // --- create / join / start
-  const a = await openMenu(ctxA, 'A');
+// Shared by the scenarios below, which run in order: A's and B's pages and the names B saw at the start.
+let a;
+let b;
+let seatsB;
+
+/** create / join / start */
+async function createAndJoin() {
+  a = await openMenu(ctxA, 'A');
   await a.screenshot({ path: `${SHOTS}/online-menu.png` });
   await a.fill('#truco-name', 'Ana');
   await a.mouse.click(395, 622); // Criar sala
@@ -183,7 +186,7 @@ try {
   const code = await a.evaluate(() => window.__trucoLobby.code);
   check(/^[BCDFGHJKLMNPQRSTVWXZ]{4}$/.test(code), `room created with code ${code}`);
 
-  let b = await openMenu(ctxB, 'B');
+  b = await openMenu(ctxB, 'B');
   await b.fill('#truco-name', 'Bia');
   await b.fill('#truco-code', code.toLowerCase());
   await b.mouse.click(885, 622); // Entrar na sala
@@ -195,8 +198,10 @@ try {
   check(lobbyA.seats[0].tags.includes('criador') && lobbyA.seats[2].empty, `lobby seats ${JSON.stringify(lobbyA.seats)}`);
   await a.screenshot({ path: `${SHOTS}/online-lobby-a.png` });
   await b.screenshot({ path: `${SHOTS}/online-lobby-b.png` });
+}
 
-  // --- a drop in the lobby frees the seat; the session enters the room again by itself and stays in the lobby
+/** a drop in the lobby frees the seat; the session enters the room again by itself and stays in the lobby */
+async function lobbyDrop() {
   await b.evaluate(() => window.__trucoNet.drop());
   await b.waitForFunction(() => window.__trucoScene === 'Lobby' && window.__trucoNet.status() === 'online' && window.__trucoLobby.seats.some((s) => s.tags.includes('você')), null, { timeout: 15000 }).then(
     () => check(true, 'lobby drop: B entered the room again and stays in the lobby'),
@@ -206,12 +211,15 @@ try {
     () => check(true, "lobby drop: A sees Bia once in the lobby"),
     () => check(false, "lobby drop: A's lobby does not show Bia once"),
   );
+}
 
+/** the creator starts: names in screen order, own hand at the bottom */
+async function startAndCheckSeats() {
   await a.mouse.click(640, 595); // Iniciar
   await waitScene(a, 'Table');
   await waitScene(b, 'Table');
   const seatsA = await a.evaluate(() => window.__truco.seats());
-  const seatsB = await b.evaluate(() => window.__truco.seats());
+  seatsB = await b.evaluate(() => window.__truco.seats());
   check(JSON.stringify(seatsA.names) === JSON.stringify(['Ana', 'Bia', 'Bot 3', 'Bot 4']), `A sees ${seatsA.names}`);
   check(JSON.stringify(seatsB.names) === JSON.stringify(['Bia', 'Bot 3', 'Bot 4', 'Ana']), `B sees ${seatsB.names}`);
   check(JSON.stringify(seatsB.bots) === JSON.stringify([false, true, true, false]), `B bots ${seatsB.bots}`);
@@ -221,8 +229,10 @@ try {
   }
   await a.screenshot({ path: `${SHOTS}/online-table-a.png` });
   await b.screenshot({ path: `${SHOTS}/online-table-b.png` });
+}
 
-  // --- A plays a card; B sees it come from screen seat 3 (server seat 0 seen by server seat 1)
+/** A plays a card; B sees it come from screen seat 3 (server seat 0 seen by server seat 1) */
+async function cardSeenFromTheRightSeat() {
   await playUntil([a, b], async () => (await a.evaluate(() => window.__truco.sent().filter((x) => x.type === 'play').length)) > 0, 'A plays');
   const played = await a.evaluate(() => window.__truco.sent().filter((x) => x.type === 'play')[0].card);
   await b.waitForFunction(
@@ -233,8 +243,10 @@ try {
     () => check(true, `B saw A's ${played.rank}${played.suit} at screen seat 3`),
     () => check(false, "B did not see A's card at screen seat 3"),
   );
+}
 
-  // --- B drops: A's strip says so and a bot plays for B
+/** B drops: A's strip says so and a bot plays for B */
+async function dropAndBotPlays() {
   await b.close();
   await a.waitForFunction(() => /Bia caiu/.test(window.__truco.presence()), null, { timeout: 5000 }).then(
     () => check(true, 'A shows "Bia caiu — o bot joga por ele"'),
@@ -244,8 +256,10 @@ try {
   await playUntil([a], async () => (await a.evaluate(() => window.__truco.played().filter((p) => p.seat === 1).length)) > seat1Before, 'bot plays for B');
   check(true, 'the bot played for the dropped seat');
   await a.screenshot({ path: `${SHOTS}/online-dropped-a.png` });
+}
 
-  // --- B comes back from the menu with the stored token
+/** B comes back from the menu with the stored token */
+async function rejoinFromMenu() {
   b = await openMenu(ctxB, 'B2');
   check(await b.evaluate(() => window.__trucoMenu.resume), 'menu offers "Voltar para a sala"');
   await b.screenshot({ path: `${SHOTS}/online-menu-resume.png` });
@@ -258,8 +272,10 @@ try {
   check(JSON.stringify((await b.evaluate(() => window.__truco.seats())).names) === JSON.stringify(seatsB.names), 'B keeps its seat after rejoin');
   await a.screenshot({ path: `${SHOTS}/online-back-a.png` });
   await b.screenshot({ path: `${SHOTS}/online-back-b.png` });
+}
 
-  // --- the connection breaks under B: socket.io reconnects and the session rejoins by itself
+/** the connection breaks under B: socket.io reconnects and the session rejoins by itself */
+async function automaticReconnection() {
   await b.evaluate(() => window.__trucoNet.drop());
   await b.waitForFunction(() => window.__trucoNet.status() === 'reconnecting', null, { timeout: 3000 }).catch(() => {});
   await b.screenshot({ path: `${SHOTS}/online-reconnecting-b.png` });
@@ -270,8 +286,10 @@ try {
   const sentB = await b.evaluate(() => window.__truco.sent().length);
   await playUntil([a, b], async () => (await b.evaluate(() => window.__truco.sent().length)) > sentB, 'B plays after reconnecting');
   check(true, 'B can play after reconnecting');
+}
 
-  // --- whole match, then rematch
+/** whole match, then rematch */
+async function wholeMatchAndRematch() {
   await playUntil([a, b], async () => (await scene(a)) === 'End' && (await scene(b)) === 'End', 'match end', 240000);
   await a.waitForTimeout(300);
   const endA = await a.evaluate(() => window.__trucoEnd);
@@ -293,8 +311,10 @@ try {
   }
   await a.screenshot({ path: `${SHOTS}/online-rematch-a.png` });
   await b.screenshot({ path: `${SHOTS}/online-rematch-b.png` });
+}
 
-  // --- rematch while B still plays the final animations: B must still see its end screen
+/** rematch while B still plays the final animations: B must still see its end screen */
+async function rematchDuringFinalAnimations() {
   // B continues this match without ?fast (real animation times), coming back through "Voltar para a sala".
   await b.close();
   b = await openMenu(ctxB, 'B-slow', '');
@@ -321,8 +341,10 @@ try {
       () => check(true, 'B then joined the rematch'),
       () => check(false, 'B did not reach the rematch table'),
     );
+}
 
-  // --- the same seat opened in a second tab: the new tab takes it, the old one goes to the menu (no tug of war)
+/** the same seat opened in a second tab: the new tab takes it, the old one goes to the menu (no tug of war) */
+async function secondTabTakesSeat() {
   const b2 = await openMenu(ctxB, 'B-tab2');
   await b2.mouse.click(640, 692); // Voltar para a sala
   await waitScene(b2, 'Table');
@@ -335,8 +357,10 @@ try {
   await b.screenshot({ path: `${SHOTS}/online-takeover-old-tab.png` });
   await b.close();
   b = b2;
+}
 
-  // --- the server restarts mid-match (rooms are in memory): rejoin is refused, both go to the menu with a notice
+/** the server restarts mid-match (rooms are in memory): rejoin is refused, both go to the menu with a notice */
+async function serverRestart() {
   serverDown = true;
   await stop(server);
   await a.waitForFunction(() => window.__trucoNet.status() === 'reconnecting', null, { timeout: 8000 }).catch(() => {});
@@ -357,8 +381,10 @@ try {
   await a.waitForTimeout(500);
   serverDown = false;
   await a.screenshot({ path: `${SHOTS}/online-server-restart-a.png` });
+}
 
-  // --- a stored session the server does not know: notice, back to a menu without the resume button
+/** a stored session the server does not know: notice, back to a menu without the resume button */
+async function badStoredSession() {
   const ctxC = await browser.newContext({ viewport: { width: 1280, height: 720 } });
   await ctxC.addInitScript(() => {
     if (!sessionStorage.getItem('seeded')) {
@@ -374,15 +400,31 @@ try {
   );
   await c.screenshot({ path: `${SHOTS}/online-bad-session.png` });
   await ctxC.close();
+}
 
+const ctxA = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+const ctxB = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+try {
+  await createAndJoin();
+  await lobbyDrop();
+  await startAndCheckSeats();
+  await cardSeenFromTheRightSeat();
+  await dropAndBotPlays();
+  await rejoinFromMenu();
+  await automaticReconnection();
+  await wholeMatchAndRematch();
+  await rematchDuringFinalAnimations();
+  await secondTabTakesSeat();
+  await serverRestart();
+  await badStoredSession();
 } catch (e) {
   errors.push(`script: ${e.message}`);
 }
 await ctxA.close();
 await ctxB.close();
 
-// --- production bundle: socket.io-client bundled by vite build reaches the server
-{
+/** production bundle: socket.io-client bundled by vite build reaches the server */
+async function productionBundle() {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
   const page = await ctx.newPage();
   watch(page, 'preview');
@@ -404,6 +446,7 @@ await ctxB.close();
   await page.screenshot({ path: `${SHOTS}/online-preview-table.png` });
   await ctx.close();
 }
+await productionBundle();
 
 console.log(errors.length ? 'ERRORS:\n' + errors.join('\n') : 'no console errors');
 await browser.close();
