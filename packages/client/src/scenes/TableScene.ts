@@ -22,9 +22,13 @@ import { applySoundSetting } from '../ui/sfx';
 import { isTensionMoment } from '../ui/tension';
 import { nextStakeLabel } from '../ui/stakeLabel';
 import { makeText } from '../ui/text';
-import { LOCAL_SEATS } from '../ui/seatNames';
+import { LOCAL_SEATS, droppedNames, returnedNames, seatDisplay } from '../ui/seatNames';
+import { untilShutdown, watchConnection } from './online';
+import type { RoomStateMessage } from '@truco/protocol';
 
 const SEATS: Seat[] = [0, 1, 2, 3];
+/** How long "Fulano voltou" stays on the strip. */
+const RETURNED_NOTICE_MS = 4000;
 
 /** Dev-only `?score=11-5` starts the match with those scores (11-11 gives an iron hand). */
 function initialScoresFromUrl(): [number, number] | undefined {
@@ -62,7 +66,15 @@ export class TableScene extends Phaser.Scene {
   /** Seat names and bot flags in screen order (the fixed local ones, or the room's). */
   private seatNames: string[] = LOCAL_SEATS.names;
   private seatBots: boolean[] = LOCAL_SEATS.bots;
+  /** Online only: the session that holds this seat (never stopped by the table). */
+  private session: NetworkSession | null = null;
+  private badges = new Map<Seat, SeatBadge>();
+  private presenceText: Phaser.GameObjects.Text | null = null;
+  private returnedUntil = 0;
+  private returnedLine = '';
   private sentLog: Action[] = [];
+  /** Debug only: every `cardPlayed` event received (screen seats). */
+  private playedLog: Array<{ seat: Seat; card: unknown }> = [];
   private ending = false;
   /** Debug only: how many `handStarted` events this scene received. */
   private handsStarted = 0;
@@ -81,6 +93,7 @@ export class TableScene extends Phaser.Scene {
     this.ending = false;
     this.handsStarted = 0;
     this.sentLog = [];
+    this.playedLog = [];
     this.resetFoldState();
     new TableBackground(this);
     const seats = data?.mode === 'online' ? { names: [...data.names], bots: [...data.bots] } : LOCAL_SEATS;
@@ -94,12 +107,13 @@ export class TableScene extends Phaser.Scene {
       hands.set(seat, new HandView(this, seat));
     }
     const hud = new Hud(this);
+    this.badges = badges;
     this.ctx = new TableContext(this, hands, hud, badges);
     this.buttons = new ActionButtons(this);
     hands.get(0)!.onSlotClick = (slot) => this.onSlotClick(slot);
     this.buttons.onTruco = () => this.sendFromView(trucoAction);
     this.buttons.onRun = () => this.onCorrer();
-    this.betDialog = new BetDialog(this, this.seatNames);
+    this.betDialog = new BetDialog(this, () => this.seatNames);
     this.elevenDialog = new ElevenDialog(this);
     this.betDialog.onChoose = (a) => this.sendDialogAction(a);
     this.elevenDialog.onChoose = (a) => this.sendDialogAction(a);
@@ -111,7 +125,11 @@ export class TableScene extends Phaser.Scene {
     if (data?.mode === 'online') {
       // The connection belongs to the session: stop() on this transport only detaches its listeners.
       this.transport = data.transport;
+      this.session = data.session;
+      this.watchRoom(data.session);
     } else {
+      this.session = null;
+      this.presenceText = null;
       this.transport = new LocalTransport({
         seed: data?.seed ?? newMatchSeed(),
         initialScores: initialScoresFromUrl(),
@@ -122,6 +140,7 @@ export class TableScene extends Phaser.Scene {
     this.transport.onUpdate((u) => {
       if (this.ending) return;
       this.handsStarted += u.events.filter((e) => e.type === 'handStarted').length;
+      if (import.meta.env.DEV) for (const e of u.events) if (e.type === 'cardPlayed') this.playedLog.push({ seat: e.seat, card: e.card });
       this.latest = u.view;
       this.awaitingUpdate = false;
       // Events drive the screen one by one; the view only gates input and reconciles at idle.
@@ -157,10 +176,49 @@ export class TableScene extends Phaser.Scene {
     this.ending = true;
     this.transport.stop();
     const go = (): void => {
-      this.scene.start('End', { winner, scores, names: this.seatNames });
+      this.scene.start('End', { winner, scores, names: this.seatNames, session: this.session ?? undefined });
     };
     if (isFastMode()) go();
     else this.time.delayedCall(1400, go);
+  }
+
+  /** Online: seat names follow the room, a strip says who dropped (a bot plays for them) or came back. */
+  private watchRoom(session: NetworkSession): void {
+    this.presenceText = makeText(this, 420, 34, '', 16, '#ffe3a8', { backgroundColor: '#000000aa', padding: { x: 12, y: 6 }, align: 'center' })
+      .setDepth(300)
+      .setVisible(false);
+    this.returnedUntil = 0;
+    this.returnedLine = '';
+    let previous: RoomStateMessage | null = session.lastRoom;
+    const onRoom = (room: RoomStateMessage): void => {
+      const viewer = session.seat;
+      if (viewer !== null) {
+        const seats = seatDisplay(room, viewer);
+        this.seatNames = seats.names;
+        this.seatBots = seats.bots;
+        for (const [seat, badge] of this.badges) badge.setIdentity({ name: seats.names[seat] ?? '', isBot: seats.bots[seat] ?? true });
+      }
+      const back = returnedNames(previous, room, viewer);
+      if (back.length > 0) {
+        this.returnedLine = back.map((n) => `${n} voltou`).join('\n');
+        this.returnedUntil = this.time.now + RETURNED_NOTICE_MS;
+        this.time.delayedCall(RETURNED_NOTICE_MS + 50, () => this.renderPresence());
+      }
+      previous = room;
+      this.renderPresence();
+    };
+    if (session.lastRoom) onRoom(session.lastRoom);
+    untilShutdown(this, session.onRoomState(onRoom));
+    watchConnection(this, session);
+  }
+
+  private renderPresence(): void {
+    const text = this.presenceText;
+    const room = this.session?.lastRoom;
+    if (!text || !room || !text.active) return;
+    const lines = droppedNames(room, this.session?.seat ?? null).map((n) => `${n} caiu — o bot joga por ele`);
+    if (this.time.now < this.returnedUntil && this.returnedLine) lines.push(this.returnedLine);
+    text.setText(lines.join('\n')).setVisible(lines.length > 0);
   }
 
   /** Tense music at decisive moments (12-point hand, a team that could reach 12, a team at 9+), calm otherwise. */
@@ -304,6 +362,8 @@ export class TableScene extends Phaser.Scene {
       runLabel: () => this.buttons.runLabel(),
       clickSlot: (slot: number) => this.onSlotClick(slot),
       seats: () => ({ names: this.seatNames, bots: this.seatBots }),
+      played: () => this.playedLog,
+      presence: () => (this.presenceText?.visible ? this.presenceText.text : ''),
     };
   }
 }

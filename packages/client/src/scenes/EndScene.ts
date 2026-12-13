@@ -8,6 +8,8 @@ import { TableBackground } from '../ui/TableBackground';
 import { bigButton } from '../ui/bigButton';
 import { makeText } from '../ui/text';
 import { LOCAL_SEATS, victoryText } from '../ui/seatNames';
+import type { NetworkSession } from '../network/NetworkSession';
+import { isCreator, startOnlineTable, untilShutdown, watchConnection } from './online';
 
 export interface EndData {
   /** Screen team (0 = the viewer's). */
@@ -15,6 +17,8 @@ export interface EndData {
   scores: [number, number];
   /** Seat names in screen order; the local match's when absent. */
   names?: string[];
+  /** Online: the session holding the seat (rematch, leave). Absent for the local match. */
+  session?: NetworkSession;
 }
 
 export class EndScene extends Phaser.Scene {
@@ -39,6 +43,42 @@ export class EndScene extends Phaser.Scene {
       makeText(this, x, 406, String(displayScore(data.scores[t])), 38, '#ffffff');
     }
     makeText(this, cx, 390, 'x', 30, '#c9b89f');
-    bigButton(this, cx, 540, 'Jogar de novo', () => this.scene.start('Table', { mode: 'local', seed: newMatchSeed() }));
+    if (data.session) this.online(data.session);
+    else bigButton(this, cx, 540, 'Jogar de novo', () => this.scene.start('Table', { mode: 'local', seed: newMatchSeed() }));
+  }
+
+  /** Same room again: only the creator restarts it; everyone may leave. The table reopens when the new match deals. */
+  private online(session: NetworkSession): void {
+    const cx = STAGE.width / 2;
+    let leaving = false;
+    let controls: Phaser.GameObjects.GameObject[] = [];
+    const status = makeText(this, cx, 685, '', 18, '#ffb4a8');
+    const toTable = (): void => {
+      if (leaving || !session.hasRunningMatchUpdate) return;
+      leaving = true;
+      startOnlineTable(this, session);
+    };
+    const rematch = async (): Promise<void> => {
+      status.setText('');
+      const a = await session.rematch();
+      if (!a.ok && !leaving) status.setText(a.reason);
+    };
+    const render = (): void => {
+      for (const o of controls) o.destroy();
+      if (import.meta.env.DEV) (window as unknown as { __trucoEnd: unknown }).__trucoEnd = { creator: isCreator(session) };
+      controls = isCreator(session)
+        ? [bigButton(this, cx, 540, 'Jogar de novo', () => void rematch())]
+        : [makeText(this, cx, 540, 'Aguardando o criador…', 28, '#f7f1df')];
+    };
+    bigButton(this, cx, 630, 'Sair da sala', () => {
+      if (leaving) return;
+      leaving = true;
+      session.leave();
+      this.scene.start('Menu');
+    }, { width: 240, height: 54, fontSize: 24 });
+    render();
+    untilShutdown(this, session.onRoomState(render), session.onUpdate(toTable));
+    watchConnection(this, session);
+    toTable(); // the creator may have restarted while this player's table was still closing
   }
 }

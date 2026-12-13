@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Seat } from '@truco/engine';
 import type { RoomSeatInfo, RoomSnapshot } from '@truco/protocol';
-import { LOCAL_SEATS, droppedNames, returnedNames, seatDisplay, victoryText } from '../src/ui/seatNames';
+import { LOCAL_SEATS, droppedNames, lobbySeatLine, returnedNames, seatDisplay, victoryText } from '../src/ui/seatNames';
 
 function room(seats: Array<Partial<RoomSeatInfo> & { name: string }>, phase: RoomSnapshot['phase'] = 'playing'): RoomSnapshot {
   return {
@@ -65,5 +65,15 @@ describe('presence', () => {
     expect(returnedNames(before, after, 0)).toEqual(['B']);
     expect(returnedNames(null, after, 0)).toEqual([]);
     expect(returnedNames(before, after, 1)).toEqual([]);
+  });
+});
+
+describe('lobbySeatLine', () => {
+  it('shows the name with você / criador / offline tags, or "vaga"', () => {
+    const r = { ...room([{ name: 'Ana' }, { name: 'Bia', connected: false }, { name: '', kind: 'empty' }, { name: 'Duda' }], 'lobby'), yourSeat: 3 as Seat };
+    expect(lobbySeatLine(r, 0)).toEqual({ name: 'Ana', tags: ['criador'], empty: false });
+    expect(lobbySeatLine(r, 1)).toEqual({ name: 'Bia', tags: ['offline'], empty: false });
+    expect(lobbySeatLine(r, 2)).toEqual({ name: 'vaga', tags: [], empty: true });
+    expect(lobbySeatLine(r, 3)).toEqual({ name: 'Duda', tags: ['você'], empty: false });
   });
 });

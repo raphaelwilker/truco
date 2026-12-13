@@ -43,6 +43,11 @@ export const RECONNECT_GIVE_UP_MS = 30_000;
 const GAVE_UP = 'Não foi possível reconectar ao servidor.';
 const TAKEN_OVER = 'Sua vaga na sala foi aberta em outra aba ou janela.';
 
+/** A request failed for lack of a connection or an answer (not because the server refused it). */
+export function isConnectionFailure(reason: string): boolean {
+  return reason === LOST_CONNECTION || reason === NO_ANSWER || reason === NOT_CONNECTED;
+}
+
 /** The connection as the scenes show it: in the room, trying to get back in, or out for good (with why). */
 export type SessionStatus = { kind: 'online' } | { kind: 'reconnecting' } | { kind: 'lost'; reason: string };
 
@@ -93,6 +98,11 @@ export class NetworkSession implements TransportLink {
   /** Updates waiting for a table transport to claim them. */
   get hasUnclaimedUpdates(): boolean {
     return this.unclaimed.length > 0;
+  }
+
+  /** Whether an unclaimed update belongs to a match still being played (a rematch has started). */
+  get hasRunningMatchUpdate(): boolean {
+    return this.unclaimed.some((u) => u.view.phase !== 'matchOver');
   }
 
   /** Connects (once); rejects if the first attempt fails. */

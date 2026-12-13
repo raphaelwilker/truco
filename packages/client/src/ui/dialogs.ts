@@ -77,10 +77,10 @@ abstract class Dialog {
 
 /** Aceitar / Aumentar / Correr (Aumentar exists only when the model has a raise option). */
 export class BetDialog extends Dialog {
-  /** Seat names in screen order (who "pede"). */
+  /** `names` gives the seat names in screen order (who "pede"); online they can change during the match. */
   constructor(
     scene: Phaser.Scene,
-    private readonly names: readonly string[],
+    private readonly names: () => readonly string[],
   ) {
     super(scene, BET_BOX);
   }
@@ -89,7 +89,7 @@ export class BetDialog extends Dialog {
     if (!model) return this.hide();
     this.show(JSON.stringify(model), (c) => {
       this.panel(c, BET_BOX.w, BET_BOX.h);
-      c.add(makeText(this.scene, 0, -48, `${this.names[model.requester] ?? ''} pede`, 15, '#c9b89f'));
+      c.add(makeText(this.scene, 0, -48, `${this.names()[model.requester] ?? ''} pede`, 15, '#c9b89f'));
       c.add(makeText(this.scene, 0, -20, model.text, 28, '#ffd24a'));
       const n = model.options.length;
       model.options.forEach((o, i) => this.button(c, (i - (n - 1) / 2) * 120, 32, o.label, COLORS[o.kind], o.action));

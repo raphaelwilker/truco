@@ -74,6 +74,17 @@ describe('NetworkSession room state', () => {
     socket.fire('roomState', roomState('playing')); // still the same match: nothing dropped
     expect(session.hasUnclaimedUpdates).toBe(true);
   });
+
+  it('hasRunningMatchUpdate ignores leftover matchOver views', async () => {
+    const { socket, session } = await inRoom();
+    const over = update();
+    over.view = { ...over.view, phase: 'matchOver' };
+    socket.fire('update', over);
+    expect(session.hasUnclaimedUpdates).toBe(true);
+    expect(session.hasRunningMatchUpdate).toBe(false);
+    socket.fire('update', update());
+    expect(session.hasRunningMatchUpdate).toBe(true);
+  });
 });
 
 describe('NetworkSession reconnection', () => {

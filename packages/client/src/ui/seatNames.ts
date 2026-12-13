@@ -1,5 +1,5 @@
 import type { Seat, Team } from '@truco/engine';
-import type { RoomSnapshot } from '@truco/protocol';
+import type { RoomSnapshot, RoomStateMessage } from '@truco/protocol';
 import { serverSeat } from '../perspective';
 
 /** Names and bot flags of the four seats, in screen order (index 0 = whoever looks at the screen). */
@@ -52,4 +52,15 @@ export function returnedNames(before: RoomSnapshot | null, after: RoomSnapshot, 
   if (!before) return [];
   const wasOff = new Set(humansOffline(before, viewer).map((s) => s.seat));
   return after.seats.filter((s) => s.kind === 'human' && s.connected && wasOff.has(s.seat)).map((s) => s.name);
+}
+
+/** One line of the seat list, as the lobby shows it. */
+export function lobbySeatLine(room: RoomStateMessage, seat: number): { name: string; tags: string[]; empty: boolean } {
+  const info = room.seats.find((s) => s.seat === seat);
+  if (!info || info.kind !== 'human') return { name: 'vaga', tags: [], empty: true };
+  const tags: string[] = [];
+  if (seat === room.yourSeat) tags.push('você');
+  if (seat === room.creatorSeat) tags.push('criador');
+  if (!info.connected) tags.push('offline');
+  return { name: info.name, tags, empty: false };
 }
