@@ -6,7 +6,19 @@ export interface Scheduler {
 
 export const realScheduler: Scheduler = {
   setTimeout(fn, ms) {
-    const handle = setTimeout(fn, ms);
+    const handle = setTimeout(() => {
+      try {
+        fn();
+      } catch (e) {
+        // A timer error must never take the process (and every other room) down.
+        console.error('realScheduler: timer callback failed:', describeError(e));
+      }
+    }, ms);
     return () => clearTimeout(handle);
   },
 };
+
+/** Error text for logs: message and stack only, never the thrown value's payload. */
+export function describeError(e: unknown): string {
+  return e instanceof Error ? (e.stack ?? `${e.name}: ${e.message}`) : `non-Error thrown (${typeof e})`;
+}

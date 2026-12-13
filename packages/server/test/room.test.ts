@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Room } from '../src/rooms/Room';
+import { normalizeName, Room } from '../src/rooms/Room';
 
 function counter() {
   let n = 0;
@@ -106,5 +106,49 @@ describe('Room.restart / markConnected / isIdle', () => {
     room.markConnected(toks[0]!, false);
     room.markConnected(toks[1]!, false);
     expect(room.isIdle()).toBe(true);
+  });
+});
+
+describe('normalizeName (fix wave)', () => {
+  it('remove caracteres de controle e quebras de linha', () => {
+    expect(normalizeName('Ana\nMaria\t\u0000')).toBe('AnaMaria');
+    expect(normalizeName('‮evil')).toBe('evil');
+    expect(normalizeName('\r\n ')).toBe('Jogador');
+  });
+  it('corta em 12 caracteres sem partir pares substitutos', () => {
+    const name = normalizeName('a'.repeat(11) + '😀😀');
+    expect(name).toBe('a'.repeat(11) + '😀');
+    expect(Array.from(normalizeName('😀'.repeat(20)))).toHaveLength(12);
+    expect(normalizeName('😀'.repeat(20))).not.toMatch(/[\uD800-\uDBFF]$/);
+  });
+});
+
+describe('criador = menor assento humano conectado (fix wave)', () => {
+  it('criador desconectado na partida passa o papel ao proximo humano conectado', () => {
+    const { room, toks } = joined(3);
+    room.begin(toks[0]!);
+    room.markConnected(toks[0]!, false);
+    expect(room.snapshot().creatorSeat).toBe(1);
+    expect(room.creatorToken()).toBe(toks[1]);
+    room.finish();
+    expect(room.restart(toks[0]!)).toHaveProperty('error');
+    expect(room.restart(toks[1]!)).toEqual({ ok: true });
+  });
+  it('sem humano conectado, o menor assento humano', () => {
+    const { room, toks } = joined(2);
+    room.begin(toks[0]!);
+    room.markConnected(toks[0]!, false);
+    room.markConnected(toks[1]!, false);
+    expect(room.snapshot().creatorSeat).toBe(0);
+    room.markConnected(toks[1]!, true);
+    expect(room.snapshot().creatorSeat).toBe(1);
+    room.markConnected(toks[0]!, true);
+    expect(room.snapshot().creatorSeat).toBe(0);
+  });
+  it('hasHumans', () => {
+    const { room, toks } = joined(1);
+    expect(room.hasHumans()).toBe(true);
+    room.leaveLobby(toks[0]!);
+    expect(room.hasHumans()).toBe(false);
   });
 });

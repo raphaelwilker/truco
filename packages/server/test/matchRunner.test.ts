@@ -14,6 +14,7 @@ import {
 } from '@truco/engine';
 import { MatchRunner } from '../src/game/MatchRunner';
 import { FakeScheduler } from './fakeScheduler';
+import { realScheduler } from '../src/game/scheduler';
 
 const SEATS: Seat[] = [0, 1, 2, 3];
 const BOT_DELAY = 100;
@@ -22,7 +23,7 @@ const NEXT_HAND = 500;
 
 type Update = { view: PlayerView; events: GameEvent[] };
 
-function setup(opts: { humans?: Seat[]; disconnected?: Seat[]; seed?: number } = {}) {
+function setup(opts: { humans?: Seat[]; disconnected?: Seat[]; seed?: number; chooseBotAction?: (v: PlayerView, rng: () => number) => Action | null; onError?: (e: unknown) => void } = {}) {
   const humans = new Set<Seat>(opts.humans ?? []);
   const connected: Record<Seat, boolean> = { 0: true, 1: true, 2: true, 3: true };
   for (const s of opts.disconnected ?? []) connected[s] = false;
@@ -45,6 +46,8 @@ function setup(opts: { humans?: Seat[]; disconnected?: Seat[]; seed?: number } =
     isHuman: (s) => humans.has(s),
     isConnected: (s) => connected[s],
     emit: (seat, update) => emits.push({ seat, update }),
+    chooseBotAction: opts.chooseBotAction,
+    onError: opts.onError,
   });
   const setConnected = (s: Seat, v: boolean) => {
     connected[s] = v;
@@ -471,5 +474,47 @@ describe('MatchRunner: restart, fim e stop', () => {
     expect(got).toEqual([0, 2, 3]);
     expect(err).toHaveBeenCalled();
     err.mockRestore();
+  });
+});
+
+describe('MatchRunner: erro num passo automatico (fix wave)', () => {
+  it('erro do bot e capturado: loga, para so este runner e avisa onError', () => {
+    const errors: unknown[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { runner, sched, emits } = setup({
+      humans: [],
+      chooseBotAction: () => {
+        throw new Error('boom');
+      },
+      onError: (e) => errors.push(e),
+    });
+    runner.start();
+    expect(() => sched.advance(10_000)).not.toThrow();
+    expect(errors).toHaveLength(1);
+    expect(runner.isStopped()).toBe(true);
+    expect(sched.pending).toBe(0);
+    const before = emits.length;
+    sched.advance(10_000);
+    expect(emits.length).toBe(before);
+    expect(runner.submit(0, { type: 'requestBet', seat: 0 }).ok).toBe(false);
+    expect(spy).toHaveBeenCalled();
+    spy.mockRestore();
+  });
+});
+
+describe('realScheduler (fix wave)', () => {
+  it('erro dentro do timer e logado e nao derruba o processo', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let after = false;
+    realScheduler.setTimeout(() => {
+      throw new Error('timer boom');
+    }, 1);
+    realScheduler.setTimeout(() => {
+      after = true;
+    }, 5);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(after).toBe(true);
+    expect(spy).toHaveBeenCalled();
+    spy.mockRestore();
   });
 });

@@ -1,7 +1,7 @@
 import { createServer as createHttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Server } from 'socket.io';
-import type { Shuffler } from '@truco/engine';
+import type { Action, PlayerView, Rng, Shuffler } from '@truco/engine';
 import type { ClientToServerEvents, ServerToClientEvents } from '@truco/protocol';
 import { cryptoShuffler } from '../game/cryptoShuffler';
 import { realScheduler, type Scheduler } from '../game/scheduler';
@@ -16,6 +16,14 @@ export interface GameServerConfig {
   nextHandDelayMs?: number;
   roomTtlMs?: number;
   shuffler?: Shuffler;
+  /** Most rooms at once (default 500). */
+  maxRooms?: number;
+  /** Use the first `x-forwarded-for` entry as the client address (default false; main.ts turns it on for Render). */
+  trustProxy?: boolean;
+  /** Clock for rate limits and room idleness (tests). */
+  now?: () => number;
+  /** Bot policy override (tests). */
+  chooseBotAction?: (view: PlayerView, rng: Rng) => Action | null;
 }
 
 export const DEFAULT_BOT_DELAY_MS = 700;
@@ -48,6 +56,10 @@ export function createGameServer(opts: GameServerConfig): { port: number; close(
     partnerWaitMs: opts.partnerWaitMs ?? DEFAULT_PARTNER_WAIT_MS,
     nextHandDelayMs: opts.nextHandDelayMs ?? DEFAULT_NEXT_HAND_DELAY_MS,
     roomTtlMs: opts.roomTtlMs ?? DEFAULT_ROOM_TTL_MS,
+    maxRooms: opts.maxRooms,
+    trustProxy: opts.trustProxy ?? false,
+    now: opts.now,
+    chooseBotAction: opts.chooseBotAction,
   });
   // No host argument: the bind is synchronous, so the chosen port is known right away.
   http.listen(opts.port);

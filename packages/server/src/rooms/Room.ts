@@ -11,8 +11,13 @@ interface Slot {
 const SEATS: Seat[] = [0, 1, 2, 3];
 const MAX_NAME = 12;
 
+/** Control characters, line/paragraph separators and bidi overrides/isolates (text-direction spoofing). */
+const UNSAFE_CHARS = /[\p{Cc}\u2028\u2029\u202A-\u202E\u2066-\u2069]/gu;
+
 export function normalizeName(raw: string): string {
-  const name = String(raw ?? '').trim().slice(0, MAX_NAME).trim();
+  const clean = String(raw ?? '').replace(UNSAFE_CHARS, '').trim();
+  // Array.from counts code points, so a surrogate pair (emoji) is never split by the cut.
+  const name = Array.from(clean).slice(0, MAX_NAME).join('').trim();
   return name === '' ? 'Jogador' : name;
 }
 
@@ -38,9 +43,20 @@ export class Room {
     return this.slots.findIndex((s) => s !== null && s.kind === 'human' && s.token === token);
   }
 
+  /** The creator role: the lowest connected human seat, or the lowest human seat if none is connected. */
+  private creatorIndex(): number {
+    const connected = this.slots.findIndex((s) => s !== null && s.kind === 'human' && s.connected);
+    return connected !== -1 ? connected : this.slots.findIndex((s) => s !== null && s.kind === 'human');
+  }
+
   private creatorSeat(): Seat {
-    const i = this.slots.findIndex((s) => s !== null && s.kind === 'human');
+    const i = this.creatorIndex();
     return (i === -1 ? 0 : i) as Seat;
+  }
+
+  /** Whether any human still holds a seat (connected or not). */
+  hasHumans(): boolean {
+    return this.slots.some((s) => s !== null && s.kind === 'human');
   }
 
   snapshot(): RoomSnapshot {
@@ -93,7 +109,7 @@ export class Room {
   }
 
   creatorToken(): string | null {
-    const i = this.slots.findIndex((s) => s !== null && s.kind === 'human');
+    const i = this.creatorIndex();
     return i === -1 ? null : this.slots[i]!.token;
   }
 

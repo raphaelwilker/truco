@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { io as ioClient, type Socket } from 'socket.io-client';
-import { mulberry32, shuffle, type Action, type Card, type GameEvent, type PlayerView, type Seat, type Shuffler } from '@truco/engine';
-import type { RoomSnapshot } from '@truco/protocol';
+import { chooseAction, mulberry32, shuffle, type Action, type Card, type GameEvent, type PlayerView, type Seat, type Shuffler } from '@truco/engine';
+import type { RoomStateMessage as RoomSnapshot } from '@truco/protocol';
 import { createGameServer } from '../src/net/createServer';
 
 type Update = { view: PlayerView; events: GameEvent[] };
@@ -30,22 +30,33 @@ function testShuffler(seed = 11): Shuffler {
   return (deck) => shuffle(deck, rng);
 }
 
-function startServer(extra: { roomTtlMs?: number; partnerWaitMs?: number } = {}) {
+/** Real time plus an offset the test can move forward, so rate windows pass without waiting. */
+function testClock() {
+  let offset = 0;
+  return { now: () => Date.now() + offset, advance: (ms: number) => (offset += ms) };
+}
+
+function startServer(extra: Partial<Parameters<typeof createGameServer>[0]> = {}) {
   const server = createGameServer({
     port: 0,
     corsOrigin: '*',
     botDelayMs: 0,
     nextHandDelayMs: 0,
-    partnerWaitMs: extra.partnerWaitMs ?? 0,
-    roomTtlMs: extra.roomTtlMs,
+    partnerWaitMs: 0,
     shuffler: testShuffler(),
+    ...extra,
   });
   servers.push(server);
   return server;
 }
 
-async function connect(port: number): Promise<Client> {
-  const socket = ioClient(`http://localhost:${port}`, { transports: ['websocket'], forceNew: true, reconnection: false });
+async function connect(port: number, headers?: Record<string, string>): Promise<Client> {
+  const socket = ioClient(`http://localhost:${port}`, {
+    transports: ['websocket'],
+    forceNew: true,
+    reconnection: false,
+    extraHeaders: headers,
+  });
   const c: Client = {
     socket,
     updates: [],
@@ -108,10 +119,17 @@ function autoPlay(c: Client): void {
     v.legal.find((a) => a.type === 'play' || a.type === 'playBlind') ??
     v.legal.find((a) => a.type === 'respondBet' && a.response === 'accept') ??
     v.legal.find((a) => a.type === 'decideEleven' && a.play);
-  c.socket.on('update', (u: Update) => {
-    const a = pick(u.view);
-    if (a) void c.emit('action', { action: a }).catch(() => undefined);
-  });
+  const act = (v: PlayerView) => {
+    const a = pick(v);
+    if (!a) return;
+    c.emit('action', { action: a })
+      .then((r) => {
+        // Rate limited: try again with the latest view once the window has passed.
+        if (!r.ok && /muitas/i.test(r.reason ?? '')) setTimeout(() => act(lastView(c)!), 1100);
+      })
+      .catch(() => undefined);
+  };
+  c.socket.on('update', (u: Update) => act(u.view));
 }
 
 /** Cards `seat` may see of `target`: own, or the partner on an eleven hand for the eleven team. */
@@ -306,7 +324,8 @@ describe('servidor socket.io', () => {
   });
 
   it('limite de 40 acoes por segundo por socket', async () => {
-    const server = startServer();
+    const clock = testClock();
+    const server = startServer({ now: clock.now });
     const { clients: cs } = await roomWith(server.port, 0);
     const a = cs[0]!;
     const results = await Promise.all(
@@ -315,8 +334,10 @@ describe('servidor socket.io', () => {
     expect(results.every((r) => !r.ok)).toBe(true);
     const limited = results.filter((r) => /muitas/i.test(r.reason ?? ''));
     expect(limited.length).toBeGreaterThanOrEqual(15);
-    expect(limited.length).toBeLessThanOrEqual(20);
-    // Outros eventos seguem respondendo.
+    expect(limited.length).toBeLessThanOrEqual(21); // createRoom already used one of the 40 slots
+    // The limit covers every event of the socket; once the second has passed it answers again.
+    expect((await a.emit('startMatch')).reason).toMatch(/muitas/i);
+    clock.advance(1001);
     expect((await a.emit('startMatch')).ok).toBe(true);
   });
 
@@ -340,4 +361,139 @@ describe('servidor socket.io', () => {
     await waitFor(() => lastState(a)?.seats[1]?.kind === 'empty');
     expect((await b.emit('createRoom', { name: 'Nova' })).ok).toBe(true);
   });
+
+  it('(I2) roomState traz yourSeat por socket; depois do deslocamento no lobby', async () => {
+    const server = startServer();
+    const { clients: cs } = await roomWith(server.port, 2);
+    const [a, b, c] = cs as [Client, Client, Client];
+    await waitFor(() => lastState(c)?.yourSeat === 2 && lastState(b)?.yourSeat === 1 && lastState(a)?.yourSeat === 0);
+    a.socket.disconnect();
+    await waitFor(() => lastState(b)?.seats[2]?.kind === 'empty');
+    expect(lastState(b)!.yourSeat).toBe(0);
+    expect(lastState(b)!.creatorSeat).toBe(0);
+    expect(lastState(c)!.yourSeat).toBe(1);
+  });
+
+  it('(I3) fim de partida, criador cai: o proximo humano conectado pede revanche', async () => {
+    const server = startServer();
+    const { clients: cs } = await roomWith(server.port, 1);
+    const [a, b] = cs as [Client, Client];
+    autoPlay(a);
+    autoPlay(b);
+    expect((await a.emit('startMatch')).ok).toBe(true);
+    await waitFor(() => lastState(b)?.phase === 'finished', 30000);
+    a.socket.disconnect();
+    await waitFor(() => lastState(b)?.seats[0]?.connected === false);
+    expect(lastState(b)!.creatorSeat).toBe(1);
+    expect((await b.emit('rematch')).ok).toBe(true);
+    await waitFor(() => lastState(b)?.phase === 'playing');
+  }, 60000);
+
+  it('(C1) servidor cheio: limite de salas vira ack de erro; sala de lobby sem humanos some na hora', async () => {
+    const server = startServer({ maxRooms: 2 });
+    const a = await connect(server.port);
+    const b = await connect(server.port);
+    const c = await connect(server.port);
+    const ra = await a.emit('createRoom', { name: 'A' });
+    expect((await b.emit('createRoom', { name: 'B' })).ok).toBe(true);
+    const full = await c.emit('createRoom', { name: 'C' });
+    expect(full.ok).toBe(false);
+    expect(full.reason).toMatch(/servidor cheio/i);
+    expect((await a.emit('leaveRoom')).ok).toBe(true);
+    expect((await c.emit('joinRoom', { code: ra.code, name: 'C' })).reason).toMatch(/não encontrada/);
+    expect((await c.emit('createRoom', { name: 'C' })).ok).toBe(true);
+    // Disconnecting the last human of a lobby frees the room as well.
+    b.socket.disconnect();
+    await sleep(30);
+    expect((await a.emit('createRoom', { name: 'A2' })).ok).toBe(true);
+  });
+
+  it('(C1) o limite por socket vale para todos os eventos', async () => {
+    const server = startServer();
+    const c = await connect(server.port);
+    const results = await Promise.all(Array.from({ length: 60 }, () => c.emit('joinRoom', 'lixo')));
+    expect(results.filter((r) => /muitas mensagens/i.test(r.reason ?? '')).length).toBeGreaterThanOrEqual(15);
+    const creates = await Promise.all(Array.from({ length: 5 }, () => c.emit('createRoom', { name: 'x' })));
+    expect(creates.every((r) => !r.ok)).toBe(true);
+  });
+
+  it('(C1) no maximo 20 conexoes simultaneas por IP', async () => {
+    const server = startServer();
+    const many: Client[] = [];
+    for (let i = 0; i < 20; i++) many.push(await connect(server.port));
+    await expect(connect(server.port)).rejects.toThrow(/conexões/);
+    many[0]!.socket.disconnect();
+    await sleep(30);
+    const again = await connect(server.port);
+    expect((await again.emit('createRoom', { name: 'ok' })).ok).toBe(true);
+  });
+
+  it('(C1) trustProxy: primeiro IP do x-forwarded-for conta como o endereco; sem trustProxy o cabecalho e ignorado', async () => {
+    const trusted = startServer({ trustProxy: true });
+    for (let i = 0; i < 20; i++) await connect(trusted.port, { 'x-forwarded-for': '203.0.113.7, 10.0.0.1' });
+    await expect(connect(trusted.port, { 'x-forwarded-for': '203.0.113.7' })).rejects.toThrow(/conexões/);
+    const other = await connect(trusted.port, { 'x-forwarded-for': '198.51.100.2' });
+    expect(other.socket.connected).toBe(true);
+
+    const plain = startServer({ trustProxy: false });
+    for (let i = 0; i < 20; i++) await connect(plain.port, { 'x-forwarded-for': `198.51.100.${i}` });
+    await expect(connect(plain.port, { 'x-forwarded-for': '192.0.2.99' })).rejects.toThrow(/conexões/);
+  });
+
+  it('(C1) mais de 30 tentativas falhas de joinRoom/rejoin por minuto por IP sao recusadas', async () => {
+    const clock = testClock();
+    const server = startServer({ now: clock.now });
+    const { code } = await roomWith(server.port, 0);
+    const c = await connect(server.port);
+    const d = await connect(server.port);
+    for (let i = 0; i < 15; i++) expect((await c.emit('joinRoom', { code: 'ZZZZ', name: 'x' })).ok).toBe(false);
+    for (let i = 0; i < 15; i++) expect((await d.emit('rejoin', { code, token: 'errado' })).ok).toBe(false);
+    const blocked = await c.emit('joinRoom', { code, name: 'certo' });
+    expect(blocked).toEqual({ ok: false, reason: 'muitas tentativas, aguarde um minuto' });
+    expect((await d.emit('rejoin', { code, token: 'x' })).reason).toBe('muitas tentativas, aguarde um minuto');
+    clock.advance(61_000);
+    expect((await c.emit('joinRoom', { code, name: 'certo' })).ok).toBe(true);
+  });
+
+  it('(I4) erro num passo de bot para so aquela sala; o processo e as outras salas seguem', async () => {
+    let first = true;
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const server = startServer({
+        chooseBotAction: (v, rng) => {
+          if (first) {
+            first = false;
+            throw new Error('bot quebrado');
+          }
+          return chooseAction(v, rng);
+        },
+      });
+      // Room 1: creator alone sits out its turns; the first bot move throws.
+      const one = await connect(server.port);
+      expect((await one.emit('createRoom', { name: 'Um' })).ok).toBe(true);
+      expect((await one.emit('startMatch')).ok).toBe(true);
+      // Make sure a bot has to act: if seat 0 is to play, play once.
+      await waitFor(() => one.updates.length > 0);
+      const v = lastView(one)!;
+      const p = v.legal.find((x) => x.type === 'play' || x.type === 'playBlind');
+      if (p && v.turn === 0) await one.emit('action', { action: p });
+      await waitFor(() => lastState(one)?.phase === 'finished');
+      expect(first).toBe(false);
+
+      // Room 2 works: two humans and two bots play to the end.
+      const { clients: cs } = await roomWith(server.port, 1);
+      autoPlay(cs[0]!);
+      autoPlay(cs[1]!);
+      expect((await cs[0]!.emit('startMatch')).ok).toBe(true);
+      await waitFor(() => lastState(cs[0]!)?.phase === 'finished', 30000);
+
+      // Room 1 can start over with a fresh match.
+      const before = one.updates.length;
+      expect((await one.emit('rematch')).ok).toBe(true);
+      await waitFor(() => one.updates.length > before);
+      expect(one.updates[before]!.view.scores).toEqual([0, 0]);
+    } finally {
+      spy.mockRestore();
+    }
+  }, 60000);
 });

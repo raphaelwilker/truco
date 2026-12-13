@@ -16,6 +16,11 @@ export interface RoomSnapshot {
   seats: RoomSeatInfo[];
 }
 
+/** `roomState` as sent to one socket: the snapshot plus that socket's own seat (it moves when the lobby shifts). */
+export interface RoomStateMessage extends RoomSnapshot {
+  yourSeat: Seat | null;
+}
+
 type JoinAck = (a: Ack<{ code: string; token: string; seat: Seat }>) => void;
 
 export interface ClientToServerEvents {
@@ -29,6 +34,6 @@ export interface ClientToServerEvents {
 }
 
 export interface ServerToClientEvents {
-  roomState(s: RoomSnapshot): void;
+  roomState(s: RoomStateMessage): void;
   update(u: { view: PlayerView; events: GameEvent[] }): void;
 }

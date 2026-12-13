@@ -17,7 +17,7 @@ import {
   type Shuffler,
   type Team,
 } from '@truco/engine';
-import type { Scheduler } from './scheduler';
+import { describeError, type Scheduler } from './scheduler';
 
 export interface RunnerOptions {
   shuffler: Shuffler;
@@ -29,6 +29,10 @@ export interface RunnerOptions {
   isHuman(seat: Seat): boolean;
   isConnected(seat: Seat): boolean;
   emit(seat: Seat, update: { view: PlayerView; events: GameEvent[] }): void;
+  /** Bot policy (defaults to the engine's `chooseAction`); injectable for tests. */
+  chooseBotAction?: (view: PlayerView, rng: Rng) => Action | null;
+  /** Called once if an automatic step throws; the runner has already stopped itself. */
+  onError?(error: unknown): void;
 }
 
 export type SubmitResult = { ok: true } | { ok: false; reason: string };
@@ -90,6 +94,10 @@ export class MatchRunner {
   stop(): void {
     this.stopped = true;
     this.clearTimer();
+  }
+
+  isStopped(): boolean {
+    return this.stopped;
   }
 
   viewFor(seat: Seat): PlayerView {
@@ -180,15 +188,31 @@ export class MatchRunner {
     this.cancelTimer = this.opts.scheduler.setTimeout(() => {
       this.cancelTimer = null;
       this.planKey = null;
-      if (plan.kind === 'nextHand') this.apply({ type: 'nextHand' });
-      else this.botStep(plan.seats);
+      try {
+        if (plan.kind === 'nextHand') this.apply({ type: 'nextHand' });
+        else this.botStep(plan.seats);
+      } catch (e) {
+        this.fail(e);
+      }
     }, plan.delay);
   }
 
+  /** An automatic step threw: stop this match only (logged without payloads) and tell the owner. */
+  private fail(e: unknown): void {
+    console.error('MatchRunner: automatic step failed; stopping this match:', describeError(e));
+    this.stop();
+    try {
+      this.opts.onError?.(e);
+    } catch (err) {
+      console.error('MatchRunner: onError failed:', describeError(err));
+    }
+  }
+
   private botStep(seats: Seat[]): void {
+    const choose = this.opts.chooseBotAction ?? chooseAction;
     for (const seat of seats) {
       const view = viewFor(this.state, seat);
-      const action = chooseAction(view, this.opts.botRng);
+      const action = choose(view, this.opts.botRng);
       if (action && isLegal(view.legal, action) && this.apply(action)) return;
     }
     console.error('MatchRunner: no bot could act; no further automatic step scheduled');
