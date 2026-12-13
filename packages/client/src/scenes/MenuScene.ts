@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 import { STAGE } from '../layout';
 import { newMatchSeed } from '../session';
-import { NetworkSession } from '../network/NetworkSession';
+import { NetworkSession, type JoinResult } from '../network/NetworkSession';
 import { MAX_NAME_LENGTH, loadPlayerName, savePlayerName } from '../network/playerName';
 import { normalizeRoomCode } from '../network/roomCode';
 import { loadSession } from '../network/storedSession';
@@ -95,17 +95,7 @@ export class MenuScene extends Phaser.Scene {
   }
 
   private createRoom(): Promise<void> {
-    return this.run(async () => {
-      savePlayerName(this.nameInput.value);
-      const session = await this.connect();
-      if (!session) return;
-      const a = await session.createRoom(this.name);
-      if (!a.ok) {
-        session.close();
-        return this.notice(a.reason);
-      }
-      this.scene.start('Lobby', { session });
-    });
+    return this.enterRoom((session) => session.createRoom(this.name));
   }
 
   private joinRoom(): Promise<void> {
@@ -114,14 +104,19 @@ export class MenuScene extends Phaser.Scene {
       this.notice('Digite o código da sala.');
       return Promise.resolve();
     }
+    return this.enterRoom((session) => session.joinRoom(code, this.name));
+  }
+
+  /** Creating or joining: remember the name, connect, send the request, and open the lobby (or show why not). */
+  private enterRoom(request: (session: NetworkSession) => Promise<JoinResult>): Promise<void> {
     return this.run(async () => {
       savePlayerName(this.nameInput.value);
       const session = await this.connect();
       if (!session) return;
-      const a = await session.joinRoom(code, this.name);
-      if (!a.ok) {
+      const ack = await request(session);
+      if (!ack.ok) {
         session.close();
-        return this.notice(a.reason);
+        return this.notice(ack.reason);
       }
       this.scene.start('Lobby', { session });
     });

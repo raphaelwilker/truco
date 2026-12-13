@@ -34,7 +34,7 @@ type C2S = ClientToServerEvents;
 type Last<T extends unknown[]> = T extends [...unknown[], infer L] ? L : never;
 type AckResult<E extends keyof C2S> = NonNullable<Last<Parameters<C2S[E]>>> extends (a: infer R) => void ? R : never;
 type PayloadArgs<E extends keyof C2S> = Parameters<C2S[E]> extends [infer P, unknown] ? [P] : [];
-type JoinResult = Ack<{ code: string; token: string; seat: Seat }>;
+export type JoinResult = Ack<{ code: string; token: string; seat: Seat }>;
 
 /** Updates kept while no transport is attached (the lobby may switch scenes on the first one). */
 const MAX_UNCLAIMED = 64;
