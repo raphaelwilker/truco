@@ -17,6 +17,13 @@ describe('readConfig (main.ts)', () => {
     const c = readConfig({ NODE_ENV: 'production', CORS_ORIGIN: ' https://a.test , https://b.test,', PORT: '8080', TRUST_PROXY: 'false' });
     expect(c).toEqual({ port: 8080, corsOrigin: ['https://a.test', 'https://b.test'], trustProxy: false });
   });
+  it('ritmo opcional: BOT_DELAY_MS, NEXT_HAND_DELAY_MS, PARTNER_WAIT_MS', () => {
+    expect(readConfig({})).not.toHaveProperty('botDelayMs');
+    const c = readConfig({ BOT_DELAY_MS: '50', NEXT_HAND_DELAY_MS: '0', PARTNER_WAIT_MS: '300' });
+    expect(c).toMatchObject({ botDelayMs: 50, nextHandDelayMs: 0, partnerWaitMs: 300 });
+    expect(() => readConfig({ BOT_DELAY_MS: '-1' })).toThrow(/BOT_DELAY_MS/);
+    expect(() => readConfig({ PARTNER_WAIT_MS: 'x' })).toThrow(/PARTNER_WAIT_MS/);
+  });
   it('PORT invalida lanca', () => {
     expect(() => readConfig({ PORT: 'abc' })).toThrow(/PORT/);
   });

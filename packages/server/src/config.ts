@@ -8,6 +8,19 @@ export interface ServerEnvConfig {
   corsOrigin: string[];
   /** Read the client address from `x-forwarded-for` (needed behind Render's proxy). */
   trustProxy: boolean;
+  /** Optional match pace (ms), e.g. a short pace for browser checks; unset keeps the server defaults. */
+  botDelayMs?: number;
+  nextHandDelayMs?: number;
+  partnerWaitMs?: number;
+}
+
+const MAX_DELAY_MS = 60_000;
+
+function readDelay(name: string, raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.trim() === '') return undefined;
+  const ms = Number(raw);
+  if (!Number.isInteger(ms) || ms < 0 || ms > MAX_DELAY_MS) throw new Error(`${name} inválido: ${raw}`);
+  return ms;
 }
 
 function readPort(raw: string | undefined): number {
@@ -26,11 +39,21 @@ function readOrigins(raw: string | undefined, nodeEnv: string | undefined): stri
   return origins.length > 0 ? origins : fallback;
 }
 
-/** Server settings from the environment: `PORT`, `CORS_ORIGIN`, `TRUST_PROXY`, `NODE_ENV`. */
+/**
+ * Server settings from the environment: `PORT`, `CORS_ORIGIN`, `TRUST_PROXY`, `NODE_ENV`, and the optional
+ * pace `BOT_DELAY_MS`, `NEXT_HAND_DELAY_MS`, `PARTNER_WAIT_MS`.
+ */
 export function readConfig(env: Record<string, string | undefined>): ServerEnvConfig {
-  return {
+  const config: ServerEnvConfig = {
     port: readPort(env.PORT),
     corsOrigin: readOrigins(env.CORS_ORIGIN, env.NODE_ENV),
     trustProxy: env.TRUST_PROXY !== 'false',
   };
+  const pace = {
+    botDelayMs: readDelay('BOT_DELAY_MS', env.BOT_DELAY_MS),
+    nextHandDelayMs: readDelay('NEXT_HAND_DELAY_MS', env.NEXT_HAND_DELAY_MS),
+    partnerWaitMs: readDelay('PARTNER_WAIT_MS', env.PARTNER_WAIT_MS),
+  };
+  for (const [k, v] of Object.entries(pace)) if (v !== undefined) Object.assign(config, { [k]: v });
+  return config;
 }
