@@ -23,8 +23,9 @@ import { isTensionMoment } from '../ui/tension';
 import { nextStakeLabel } from '../ui/stakeLabel';
 import { makeText } from '../ui/text';
 import { LOCAL_SEATS, droppedNames, returnedNames, seatDisplay } from '../ui/seatNames';
-import { untilShutdown, watchConnection } from './online';
+import { exposeSessionHooks, untilShutdown, watchConnection } from './online';
 import type { RoomStateMessage } from '@truco/protocol';
+import { devExpose, markScene } from '../devHooks';
 
 const SEATS: Seat[] = [0, 1, 2, 3];
 /** How long "Fulano voltou" stays on the strip. */
@@ -163,10 +164,8 @@ export class TableScene extends Phaser.Scene {
       if (!this.queue.busy) this.settle();
       else this.refreshInput();
     });
-    if (import.meta.env.DEV) {
-      this.exposeDebug();
-      (window as unknown as { __trucoScene: string }).__trucoScene = 'Table';
-    }
+    this.exposeDebug();
+    markScene('Table');
     this.transport.start();
   }
 
@@ -220,6 +219,7 @@ export class TableScene extends Phaser.Scene {
     if (session.lastRoom) onRoom(session.lastRoom);
     untilShutdown(this, session.onRoomState(onRoom));
     watchConnection(this, session);
+    exposeSessionHooks(session);
   }
 
   private renderPresence(): void {
@@ -352,7 +352,7 @@ export class TableScene extends Phaser.Scene {
 
   /** Read-only hooks for browser tests (Playwright). */
   private exposeDebug(): void {
-    (window as unknown as { __truco: unknown }).__truco = {
+    devExpose('__truco', {
       view: () => this.latest,
       display: () => this.ctx.display,
       busy: () => this.queue.busy,
@@ -373,6 +373,6 @@ export class TableScene extends Phaser.Scene {
       seats: () => ({ names: this.seatNames, bots: this.seatBots }),
       played: () => this.playedLog,
       presence: () => (this.presenceText?.visible ? this.presenceText.text : ''),
-    };
+    });
   }
 }

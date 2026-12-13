@@ -9,7 +9,8 @@ import { bigButton } from '../ui/bigButton';
 import { makeText } from '../ui/text';
 import { LOCAL_SEATS, victoryText } from '../ui/seatNames';
 import type { NetworkSession } from '../network/NetworkSession';
-import { isCreator, leaveToMenu, startOnlineTable, untilShutdown, watchConnection } from './online';
+import { exposeSessionHooks, isCreator, leaveToMenu, startOnlineTable, untilShutdown, watchConnection } from './online';
+import { devCount, devExpose, markScene } from '../devHooks';
 
 /** Online: how long the result shows at least before a rematch already dealt takes over. */
 const MIN_RESULT_MS = 2500;
@@ -30,11 +31,8 @@ export class EndScene extends Phaser.Scene {
   }
 
   create(data: EndData): void {
-    if (import.meta.env.DEV) {
-      const w = window as unknown as { __trucoScene: string; __trucoEndCount?: number };
-      w.__trucoScene = 'End';
-      w.__trucoEndCount = (w.__trucoEndCount ?? 0) + 1;
-    }
+    markScene('End');
+    devCount('__trucoEndCount');
     const won = data.winner === 0; // the viewer is always screen team 0
     const cx = STAGE.width / 2;
     new TableBackground(this);
@@ -76,7 +74,7 @@ export class EndScene extends Phaser.Scene {
     };
     const render = (): void => {
       for (const o of controls) o.destroy();
-      if (import.meta.env.DEV) (window as unknown as { __trucoEnd: unknown }).__trucoEnd = { creator: isCreator(session) };
+      devExpose('__trucoEnd', { creator: isCreator(session) });
       controls = isCreator(session)
         ? [bigButton(this, cx, 540, 'Jogar de novo', () => void rematch())]
         : [makeText(this, cx, 540, 'Aguardando o criador…', 28, '#f7f1df')];
@@ -89,6 +87,7 @@ export class EndScene extends Phaser.Scene {
     render();
     untilShutdown(this, session.onRoomState(render), session.onUpdate(toTable));
     watchConnection(this, session);
+    exposeSessionHooks(session);
     toTable(); // the creator may have restarted while this player's table was still closing
   }
 }

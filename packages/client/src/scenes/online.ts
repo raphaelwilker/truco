@@ -5,6 +5,7 @@ import { seatDisplay } from '../ui/seatNames';
 import { bigButton } from '../ui/bigButton';
 import { makeText } from '../ui/text';
 import type { TableSceneData } from './TableScene';
+import { devExpose } from '../devHooks';
 
 /** Lobby and online End scenes get the session that holds the seat; it outlives every scene. */
 export interface OnlineSceneData {
@@ -72,12 +73,14 @@ export function watchConnection(scene: Phaser.Scene, session: NetworkSession): v
   };
   apply();
   untilShutdown(scene, session.onStatus(apply));
-  if (import.meta.env.DEV) {
-    (window as unknown as { __trucoNet: unknown }).__trucoNet = {
-      status: () => session.status.kind,
-      room: () => session.lastRoom,
-      seat: () => session.seat,
-      drop: () => session.debugDropConnection(),
-    };
-  }
+}
+
+/** Dev hooks on the session for the browser checks (`__trucoNet`). */
+export function exposeSessionHooks(session: NetworkSession): void {
+  devExpose('__trucoNet', {
+    status: () => session.status.kind,
+    room: () => session.lastRoom,
+    seat: () => session.seat,
+    drop: () => session.debugDropConnection(),
+  });
 }

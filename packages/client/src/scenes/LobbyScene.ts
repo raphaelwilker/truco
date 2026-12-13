@@ -6,7 +6,8 @@ import { lobbySeatLine } from '../ui/seatNames';
 import { TableBackground } from '../ui/TableBackground';
 import { bigButton } from '../ui/bigButton';
 import { makeText } from '../ui/text';
-import { isCreator, leaveToMenu, startOnlineTable, untilShutdown, watchConnection, type OnlineSceneData } from './online';
+import { exposeSessionHooks, isCreator, leaveToMenu, startOnlineTable, untilShutdown, watchConnection, type OnlineSceneData } from './online';
+import { devExpose, markScene } from '../devHooks';
 
 const ROW_Y = [300, 362, 424, 486] as const;
 const ROW = { x: 640, w: 620, h: 52 } as const;
@@ -28,7 +29,7 @@ export class LobbyScene extends Phaser.Scene {
     this.dynamic = [];
     this.exiting = false;
     this.starting = false;
-    if (import.meta.env.DEV) (window as unknown as { __trucoScene: string }).__trucoScene = 'Lobby';
+    markScene('Lobby');
     new TableBackground(this);
     this.add.rectangle(STAGE.width / 2, STAGE.height / 2, STAGE.width, STAGE.height, 0x000000, 0.6);
     const cx = STAGE.width / 2;
@@ -44,6 +45,7 @@ export class LobbyScene extends Phaser.Scene {
       this.session.onUpdate(() => this.openTable()),
     );
     watchConnection(this, this.session);
+    exposeSessionHooks(this.session);
     this.render();
     // The match may have started already (a rejoin, or the first update arrived while this scene was opening).
     if (this.session.hasUnclaimedUpdates) this.openTable();
@@ -101,12 +103,10 @@ export class LobbyScene extends Phaser.Scene {
     } else {
       this.dynamic.push(makeText(this, cx, 600, 'Aguardando o criador iniciar…', 24, '#f7f1df'));
     }
-    if (import.meta.env.DEV) {
-      (window as unknown as { __trucoLobby: unknown }).__trucoLobby = {
-        code: room.code,
-        seats: room.seats.map((_, i) => lobbySeatLine(room, i)),
-        creator: isCreator(this.session),
-      };
-    }
+    devExpose('__trucoLobby', {
+      code: room.code,
+      seats: room.seats.map((_, i) => lobbySeatLine(room, i)),
+      creator: isCreator(this.session),
+    });
   }
 }

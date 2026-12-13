@@ -10,6 +10,7 @@ import { bigButton } from '../ui/bigButton';
 import { makeText } from '../ui/text';
 import { textInput } from '../ui/textInput';
 import { startOnlineTable } from './online';
+import { devExpose, markScene } from '../devHooks';
 
 export interface MenuData {
   /** Shown once, e.g. why the online room was left. */
@@ -34,7 +35,7 @@ export class MenuScene extends Phaser.Scene {
 
   create(data?: MenuData): void {
     this.busy = false;
-    if (import.meta.env.DEV) (window as unknown as { __trucoScene: string }).__trucoScene = 'Menu';
+    markScene('Menu');
     new TableBackground(this);
     this.add.rectangle(STAGE.width / 2, STAGE.height / 2, STAGE.width, STAGE.height, 0x000000, 0.55);
     const cx = STAGE.width / 2;
@@ -53,10 +54,8 @@ export class MenuScene extends Phaser.Scene {
       if (e.key === 'Enter') void this.joinRoom();
     });
     bigButton(this, 885, 622, 'Entrar na sala', () => void this.joinRoom(), SMALL);
-    if (import.meta.env.DEV) {
-      (window as unknown as { __trucoMenu: unknown }).__trucoMenu = { notice: () => this.noticeText.text, resume: loadSession() !== null };
-    }
     const stored = loadSession();
+    devExpose('__trucoMenu', { notice: () => this.noticeText.text, resume: stored !== null });
     if (stored) {
       bigButton(this, cx, 692, `Voltar para a sala ${stored.code}`, () => void this.resume(), { width: 380, height: 46, fontSize: 21 });
     }
