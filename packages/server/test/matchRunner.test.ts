@@ -1,0 +1,475 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  chooseAction,
+  mulberry32,
+  shuffle,
+  type Action,
+  type Card,
+  type GameEvent,
+  type PlayerView,
+  type Seat,
+  type Shuffler,
+  type Special,
+  type Team,
+} from '@truco/engine';
+import { MatchRunner } from '../src/game/MatchRunner';
+import { FakeScheduler } from './fakeScheduler';
+
+const SEATS: Seat[] = [0, 1, 2, 3];
+const BOT_DELAY = 100;
+const PARTNER_WAIT = 10000;
+const NEXT_HAND = 500;
+
+type Update = { view: PlayerView; events: GameEvent[] };
+
+function setup(opts: { humans?: Seat[]; disconnected?: Seat[]; seed?: number } = {}) {
+  const humans = new Set<Seat>(opts.humans ?? []);
+  const connected: Record<Seat, boolean> = { 0: true, 1: true, 2: true, 3: true };
+  for (const s of opts.disconnected ?? []) connected[s] = false;
+  const sched = new FakeScheduler();
+  const emits: Array<{ seat: Seat; update: Update }> = [];
+  const decks: Card[][] = [];
+  const shuffleRng = mulberry32(opts.seed ?? 7);
+  const shuffler: Shuffler = (deck) => {
+    const d = shuffle(deck, shuffleRng);
+    decks.push(d.map((c) => ({ ...c })));
+    return d;
+  };
+  const runner = new MatchRunner({
+    shuffler,
+    scheduler: sched,
+    botRng: mulberry32((opts.seed ?? 7) + 1000),
+    botDelayMs: BOT_DELAY,
+    partnerWaitMs: PARTNER_WAIT,
+    nextHandDelayMs: NEXT_HAND,
+    isHuman: (s) => humans.has(s),
+    isConnected: (s) => connected[s],
+    emit: (seat, update) => emits.push({ seat, update }),
+  });
+  const setConnected = (s: Seat, v: boolean) => {
+    connected[s] = v;
+    runner.connectionChanged(s);
+  };
+  /** Advances in small steps until `pred` holds (or fails after `maxMs`). */
+  const runUntil = (pred: () => boolean, maxMs = 2_000_000, step = 50) => {
+    for (let t = 0; t < maxMs; t += step) {
+      if (pred()) return;
+      sched.advance(step);
+    }
+    throw new Error('runUntil: condition never reached');
+  };
+  return { runner, sched, emits, decks, shuffler, setConnected, runUntil };
+}
+
+const snapshot = (r: MatchRunner) => JSON.stringify(SEATS.map((s) => r.viewFor(s)));
+const firstPlay = (v: PlayerView): Action => {
+  const a = v.legal.find((x) => x.type === 'play' || x.type === 'playBlind');
+  if (!a) throw new Error(`seat ${v.seat} has no play`);
+  return a;
+};
+const allEvents = (emits: Array<{ seat: Seat; update: Update }>, seat: Seat = 0) =>
+  emits.filter((e) => e.seat === seat).flatMap((e) => e.update.events);
+
+describe('MatchRunner: start', () => {
+  it('start emite handStarted aos 4 assentos, cada um vendo so a propria mao', () => {
+    const { runner, emits } = setup({ humans: [0, 1, 2, 3] });
+    runner.start();
+    expect(emits.map((e) => e.seat).sort()).toEqual([0, 1, 2, 3]);
+    for (const { seat, update } of emits) {
+      const hs = update.events[0];
+      expect(hs?.type).toBe('handStarted');
+      if (hs?.type !== 'handStarted') throw new Error();
+      SEATS.forEach((t) => {
+        if (t === seat) expect(hs.hands[t]).toHaveLength(3);
+        else expect(hs.hands[t]).toBeNull();
+      });
+      expect(update.view.seat).toBe(seat);
+    }
+    expect(runner.phase).toBe('inHand');
+  });
+});
+
+describe('MatchRunner: submit rejeita', () => {
+  it('acao de outro assento, nextHand, lixo, fora da vez e clique duplo', () => {
+    const { runner, emits } = setup({ humans: [0, 1, 2, 3] });
+    runner.start();
+    emits.length = 0;
+    const before = snapshot(runner);
+    const v0 = runner.viewFor(0);
+    expect(v0.turn).toBe(0);
+    const play0 = firstPlay(v0);
+    const v1 = runner.viewFor(1);
+    const own1 = v1.hands[1]![0]!;
+
+    const bad: Array<[Seat, unknown]> = [
+      [1, play0], // acao do assento 0 enviada pelo assento 1
+      [0, { type: 'nextHand' }],
+      [0, 42],
+      [0, null],
+      [0, 'play'],
+      [0, { ...play0, extra: true }],
+      [1, { type: 'play', seat: 1, card: own1 }], // fora da vez
+      [1, { type: 'requestBet', seat: 1 }], // fora da vez
+      [0, { type: 'respondBet', seat: 0, response: 'accept' }], // nao ha aposta
+      [0, { type: 'play', seat: 0, card: own1 }], // carta que nao e sua
+    ];
+    for (const [seat, raw] of bad) {
+      const r = runner.submit(seat, raw);
+      expect(r.ok).toBe(false);
+      if (r.ok) throw new Error();
+      expect(r.reason.length).toBeGreaterThan(0);
+    }
+    expect(snapshot(runner)).toBe(before);
+    expect(emits).toHaveLength(0);
+
+    expect(runner.submit(0, play0)).toEqual({ ok: true });
+    expect(emits).toHaveLength(4);
+    const after = snapshot(runner);
+    expect(runner.submit(0, play0).ok).toBe(false); // clique duplo
+    expect(snapshot(runner)).toBe(after);
+    expect(emits).toHaveLength(4);
+  });
+});
+
+/** Every card object found anywhere inside `x`. */
+function cardsIn(x: unknown, out: Card[] = []): Card[] {
+  if (Array.isArray(x)) {
+    for (const y of x) cardsIn(y, out);
+  } else if (typeof x === 'object' && x !== null) {
+    const o = x as Record<string, unknown>;
+    if (typeof o.rank === 'string' && typeof o.suit === 'string') out.push({ rank: o.rank, suit: o.suit } as Card);
+    for (const v of Object.values(o)) cardsIn(v, out);
+  }
+  return out;
+}
+const key = (c: Card) => `${c.rank}-${c.suit}`;
+const teamOf = (s: Seat): Team => (s % 2) as Team;
+const partner = (s: Seat): Seat => ((s + 2) % 4) as Seat;
+
+describe('MatchRunner: nenhuma carta alheia vaza', () => {
+  it('partidas inteiras (humanos 0 e 2, bots 1 e 3): so cartas permitidas em cada emit', () => {
+    let elevenHands = 0;
+    let ironHands = 0;
+    let folds = 0;
+    let checkedUpdates = 0;
+    for (const seed of [1, 2, 3, 4, 5, 6, 7, 8, 10]) {
+      const { runner, sched, emits, decks } = setup({ humans: [0, 2], seed });
+      // Per-seat knowledge from its own stream: public cards played in the current hand, and the hand's flags.
+      const played: Record<Seat, Set<string>> = { 0: new Set(), 1: new Set(), 2: new Set(), 3: new Set() };
+      const flags: Record<Seat, { special: Special; elevenTeam: Team | null }> = {
+        0: { special: 'none', elevenTeam: null },
+        1: { special: 'none', elevenTeam: null },
+        2: { special: 'none', elevenTeam: null },
+        3: { special: 'none', elevenTeam: null },
+      };
+      let checked = 0;
+      const check = () => {
+        for (; checked < emits.length; checked++) {
+          const { seat, update } = emits[checked]!;
+          checkedUpdates++;
+          // Ground truth comes from the shuffler, never from the messages: dealHand gives seat s deck[3s..3s+3), vira = deck[12].
+          const deck = decks[decks.length - 1]!;
+          const dealt = SEATS.map((s) => deck.slice(s * 3, s * 3 + 3));
+          for (const e of update.events) {
+            if (e.type === 'handStarted') {
+              played[seat].clear();
+              flags[seat] = { special: e.special, elevenTeam: e.elevenTeam };
+              if (seat === 0 && e.special === 'eleven') elevenHands++;
+              if (seat === 0 && e.special === 'iron') ironHands++;
+            }
+            if (e.type === 'cardPlayed') played[seat].add(key(e.card));
+            if (e.type === 'folded' && seat === 0) folds++;
+          }
+          const { special, elevenTeam } = flags[seat];
+          const seesPartner = special === 'eleven' && elevenTeam === teamOf(seat);
+          const allowed = new Set<string>([key(deck[12]!), ...played[seat]]);
+          if (special !== 'iron') dealt[seat]!.forEach((c) => allowed.add(key(c)));
+          if (seesPartner) dealt[partner(seat)]!.forEach((c) => allowed.add(key(c)));
+          // Deep scan of the whole message.
+          for (const c of cardsIn(update)) {
+            if (!allowed.has(key(c))) {
+              throw new Error(`seed ${seed}: seat ${seat} received card ${key(c)} (${special}) in ${JSON.stringify(update)}`);
+            }
+          }
+          // Structural checks.
+          SEATS.forEach((t) => {
+            const visible = special !== 'iron' && (t === seat || (seesPartner && t === partner(seat)));
+            if (!visible) expect(update.view.hands[t]).toBeNull();
+            for (const e of update.events) {
+              if (e.type === 'handStarted' && !visible) expect(e.hands[t]).toBeNull();
+            }
+          });
+          for (const a of update.view.legal) if ('seat' in a) expect(a.seat).toBe(seat);
+          expect(update.view.seat).toBe(seat);
+        }
+      };
+
+      const humanRng = mulberry32(seed + 99);
+      runner.start();
+      check();
+      let guard = 0;
+      while (runner.phase !== 'matchOver') {
+        if (guard++ > 50000) throw new Error('match did not end');
+        let acted = false;
+        for (const s of [0, 2] as Seat[]) {
+          const v = runner.viewFor(s);
+          const fold = v.legal.find((a) => a.type === 'fold');
+          if (fold && humanRng() < 0.02) {
+            expect(runner.submit(s, fold)).toEqual({ ok: true });
+            acted = true;
+            break;
+          }
+          const a = chooseAction(v, humanRng);
+          if (a) {
+            expect(runner.submit(s, a)).toEqual({ ok: true });
+            acted = true;
+            break;
+          }
+        }
+        if (!acted) sched.advance(BOT_DELAY);
+        check();
+      }
+      // The shuffler (cryptographic in production) deals every hand, never the engine's seeded fallback.
+      const started = allEvents(emits).filter((e) => e.type === 'handStarted').length;
+      expect(decks.length).toBe(started);
+      for (const s of SEATS) expect(allEvents(emits, s).some((e) => e.type === 'matchEnded')).toBe(true);
+    }
+    expect(elevenHands).toBeGreaterThan(0);
+    expect(folds).toBeGreaterThan(0);
+    expect(checkedUpdates).toBeGreaterThan(1000);
+    expect(ironHands).toBeGreaterThan(0); // seed 10 reaches 11 x 11 (mão de ferro)
+    console.info(`leak test: ${checkedUpdates} updates, ${elevenHands} eleven hands, ${ironHands} iron hands, ${folds} folds`);
+  });
+});
+
+describe('MatchRunner: queda de conexao', () => {
+  it('humano desconectado: bot joga sua vez apos botDelayMs; ao voltar o humano joga', () => {
+    const { runner, sched, emits, setConnected, runUntil } = setup({ humans: [1] });
+    runner.start();
+    sched.advance(BOT_DELAY); // bot 0 joga
+    expect(runner.viewFor(1).turn).toBe(1);
+    const n = emits.length;
+    sched.advance(100_000); // humano conectado: ninguem joga por ele
+    expect(emits.length).toBe(n);
+
+    setConnected(1, false);
+    sched.advance(BOT_DELAY - 1);
+    expect(emits.length).toBe(n);
+    sched.advance(1);
+    expect(emits.slice(n).some((e) => e.update.events.some((ev) => ev.type === 'cardPlayed' && ev.seat === 1))).toBe(true);
+
+    setConnected(1, true);
+    runUntil(() => {
+      const v = runner.viewFor(1);
+      return v.turn === 1 && v.pendingBet === null;
+    });
+    const m = emits.length;
+    sched.advance(100_000);
+    expect(emits.length).toBe(m);
+    expect(runner.submit(1, firstPlay(runner.viewFor(1)))).toEqual({ ok: true });
+  });
+
+  it('cair durante a propria vez reagenda o bot; reconectar antes cancela', () => {
+    const { runner, sched, emits, setConnected } = setup({ humans: [1] });
+    runner.start();
+    sched.advance(BOT_DELAY);
+    const n = emits.length;
+    setConnected(1, false);
+    sched.advance(BOT_DELAY - 10);
+    setConnected(1, true); // voltou antes do bot agir
+    sched.advance(100_000);
+    expect(emits.length).toBe(n);
+    expect(sched.pending).toBe(0);
+  });
+});
+
+/** Seat 0 plays, then seat 1 (human) asks for truco: the bet goes to team 0. */
+function trucoToTeam0(ctx: ReturnType<typeof setup>) {
+  const { runner } = ctx;
+  runner.start();
+  expect(runner.viewFor(0).turn).toBe(0);
+  expect(runner.submit(0, firstPlay(runner.viewFor(0)))).toEqual({ ok: true });
+  expect(runner.viewFor(1).turn).toBe(1);
+  expect(runner.submit(1, { type: 'requestBet', seat: 1 })).toEqual({ ok: true });
+  expect(runner.viewFor(0).pendingBet).toEqual({ requester: 1, toTeam: 0, proposed: 3 });
+}
+const answeredBy2 = (v: PlayerView) => v.pendingBet === null || v.pendingBet.requester === 2;
+
+describe('MatchRunner: resposta de truco', () => {
+  it('humano conectado no 0 e bot no 2: bot so responde aos partnerWaitMs', () => {
+    const ctx = setup({ humans: [0, 1] });
+    trucoToTeam0(ctx);
+    const n = ctx.emits.length;
+    ctx.sched.advance(PARTNER_WAIT - 1);
+    expect(ctx.emits.length).toBe(n);
+    expect(ctx.runner.viewFor(0).pendingBet?.requester).toBe(1);
+    ctx.sched.advance(1);
+    expect(ctx.emits.length).toBeGreaterThan(n);
+    expect(answeredBy2(ctx.runner.viewFor(0))).toBe(true);
+  });
+
+  it('humano do 0 responde antes: o bot nao responde', () => {
+    const ctx = setup({ humans: [0, 1] });
+    trucoToTeam0(ctx);
+    ctx.sched.advance(5000);
+    expect(ctx.runner.submit(0, { type: 'respondBet', seat: 0, response: 'accept' })).toEqual({ ok: true });
+    const n = ctx.emits.length;
+    ctx.sched.advance(100_000); // vez do humano 1: nada acontece
+    expect(ctx.emits.length).toBe(n);
+    expect(ctx.sched.pending).toBe(0);
+    expect(ctx.runner.viewFor(0).stake).toBe(3);
+  });
+
+  it('conexao de outro assento mudando nao reinicia a espera', () => {
+    const ctx = setup({ humans: [0, 1] });
+    trucoToTeam0(ctx);
+    ctx.sched.advance(5000);
+    ctx.setConnected(1, false); // outra dupla
+    const n = ctx.emits.length;
+    ctx.sched.advance(PARTNER_WAIT - 5000 - 1);
+    expect(ctx.emits.length).toBe(n);
+    ctx.sched.advance(1);
+    expect(answeredBy2(ctx.runner.viewFor(0))).toBe(true);
+  });
+
+  it('humano da dupla cai durante a espera: bot responde apos botDelayMs', () => {
+    const ctx = setup({ humans: [0, 1] });
+    trucoToTeam0(ctx);
+    ctx.sched.advance(5000);
+    ctx.setConnected(0, false);
+    const n = ctx.emits.length;
+    ctx.sched.advance(BOT_DELAY - 1);
+    expect(ctx.emits.length).toBe(n);
+    ctx.sched.advance(1);
+    expect(ctx.emits.length).toBeGreaterThan(n);
+    expect(ctx.runner.viewFor(0).pendingBet?.requester === 1).toBe(false);
+  });
+
+  it('dois humanos na dupla: a segunda resposta volta ok:false', () => {
+    const ctx = setup({ humans: [0, 1, 2] });
+    trucoToTeam0(ctx);
+    expect(ctx.runner.submit(0, { type: 'respondBet', seat: 0, response: 'accept' })).toEqual({ ok: true });
+    const n = ctx.emits.length;
+    const before = snapshot(ctx.runner);
+    const r = ctx.runner.submit(2, { type: 'respondBet', seat: 2, response: 'accept' });
+    expect(r.ok).toBe(false);
+    expect(snapshot(ctx.runner)).toBe(before);
+    expect(ctx.emits.length).toBe(n);
+  });
+
+  it('dupla sem humano: bot responde apos botDelayMs', () => {
+    const { runner, sched, emits } = setup({ humans: [1] });
+    runner.start();
+    sched.advance(BOT_DELAY); // bot 0 joga
+    expect(runner.submit(1, { type: 'requestBet', seat: 1 })).toEqual({ ok: true });
+    const n = emits.length;
+    sched.advance(BOT_DELAY - 1);
+    expect(emits.length).toBe(n);
+    sched.advance(1);
+    expect(emits.length).toBeGreaterThan(n);
+    expect(runner.viewFor(0).pendingBet?.requester === 1).toBe(false);
+  });
+
+  it('dupla com humano desconectado: bot responde apos botDelayMs', () => {
+    const { runner, sched, emits } = setup({ humans: [0, 1], disconnected: [0] });
+    runner.start();
+    sched.advance(BOT_DELAY); // bot joga pelo 0
+    expect(runner.submit(1, { type: 'requestBet', seat: 1 })).toEqual({ ok: true });
+    const n = emits.length;
+    sched.advance(BOT_DELAY - 1);
+    expect(emits.length).toBe(n);
+    sched.advance(1);
+    expect(runner.viewFor(0).pendingBet?.requester === 1).toBe(false);
+  });
+
+  it('humano que correu nao conta: parceiro bot responde apos botDelayMs', () => {
+    const { runner, sched, emits } = setup({ humans: [0, 1] });
+    runner.start();
+    expect(runner.submit(0, { type: 'fold', seat: 0 })).toEqual({ ok: true });
+    expect(runner.viewFor(1).turn).toBe(1);
+    expect(runner.submit(1, { type: 'requestBet', seat: 1 })).toEqual({ ok: true });
+    expect(runner.submit(0, { type: 'respondBet', seat: 0, response: 'accept' }).ok).toBe(false);
+    const n = emits.length;
+    sched.advance(BOT_DELAY - 1);
+    expect(emits.length).toBe(n);
+    sched.advance(1);
+    expect(answeredBy2(runner.viewFor(0))).toBe(true);
+  });
+});
+
+describe('MatchRunner: restart, fim e stop', () => {
+  it('restart zera placar e emite nova mao a todos', () => {
+    const { runner, sched, emits, runUntil } = setup();
+    runner.start();
+    runUntil(() => {
+      const v = runner.viewFor(0);
+      return v.scores[0] + v.scores[1] > 0;
+    });
+    emits.length = 0;
+    runner.restart();
+    expect(emits.map((e) => e.seat).sort()).toEqual([0, 1, 2, 3]);
+    for (const { update } of emits) {
+      const hs = update.events[0];
+      expect(hs?.type).toBe('handStarted');
+      if (hs?.type !== 'handStarted') throw new Error();
+      expect(hs.scores).toEqual([0, 0]);
+      expect(update.view.scores).toEqual([0, 0]);
+      expect(update.view.phase).toBe('inHand');
+    }
+    expect(runner.phase).toBe('inHand');
+    expect(sched.pending).toBe(1);
+    sched.advance(BOT_DELAY);
+    expect(emits.length).toBe(8); // os bots seguem jogando
+  });
+
+  it('fim da partida: phase matchOver, sem timers; restart recomeca', () => {
+    const { runner, sched, emits, runUntil } = setup();
+    runner.start();
+    runUntil(() => runner.phase === 'matchOver', 10_000_000, 100);
+    expect(sched.pending).toBe(0);
+    const n = emits.length;
+    sched.advance(1_000_000);
+    expect(emits.length).toBe(n);
+    for (const s of SEATS) expect(allEvents(emits, s).some((e) => e.type === 'matchEnded')).toBe(true);
+    expect(runner.submit(0, { type: 'play', seat: 0, card: { rank: '3', suit: 'clubs' } }).ok).toBe(false);
+    runner.restart();
+    expect(runner.phase).toBe('inHand');
+    expect(runner.viewFor(0).scores).toEqual([0, 0]);
+  });
+
+  it('stop cancela os timers pendentes e recusa acoes', () => {
+    const { runner, sched, emits } = setup({ humans: [1] });
+    runner.start();
+    expect(sched.pending).toBe(1);
+    runner.stop();
+    expect(sched.pending).toBe(0);
+    const n = emits.length;
+    sched.advance(1_000_000);
+    expect(emits.length).toBe(n);
+    expect(runner.submit(0, firstPlay(runner.viewFor(0))).ok).toBe(false);
+  });
+
+  it('emit que lanca nao impede os outros assentos', () => {
+    const sched = new FakeScheduler();
+    const got: Seat[] = [];
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const runner = new MatchRunner({
+      shuffler: (d) => shuffle(d, mulberry32(3)),
+      scheduler: sched,
+      botRng: mulberry32(4),
+      botDelayMs: BOT_DELAY,
+      partnerWaitMs: PARTNER_WAIT,
+      nextHandDelayMs: NEXT_HAND,
+      isHuman: () => true,
+      isConnected: () => true,
+      emit: (seat) => {
+        if (seat === 1) throw new Error('socket quebrado');
+        got.push(seat);
+      },
+    });
+    runner.start();
+    expect(got).toEqual([0, 2, 3]);
+    expect(err).toHaveBeenCalled();
+    err.mockRestore();
+  });
+});
