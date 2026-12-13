@@ -2,6 +2,7 @@ import { io, type Socket } from 'socket.io-client';
 import type { Action, Seat } from '@truco/engine';
 import type { Ack, ClientToServerEvents, FailureCode, GameUpdate, RoomStateMessage, ServerToClientEvents } from '@truco/protocol';
 import { ACK_TIMEOUT_MS, NetworkTransport, type TransportLink } from './NetworkTransport';
+import { LOST_CONNECTION, NOT_CONNECTED, NO_ANSWER, isConnectionFailure } from './connectionErrors';
 import { serverUrl } from './serverUrl';
 import { clearSession, loadSession, saveSession } from './storedSession';
 
@@ -35,18 +36,10 @@ type JoinResult = Ack<{ code: string; token: string; seat: Seat }>;
 
 /** Updates kept while no transport is attached (the lobby may switch scenes on the first one). */
 const MAX_UNCLAIMED = 64;
-const LOST_CONNECTION = 'conexão com o servidor perdida';
-const NO_ANSWER = 'o servidor não respondeu';
-const NOT_CONNECTED = 'sem conexão com o servidor';
 /** After a drop, how long "Reconectando…" may last before the session gives up. */
 export const RECONNECT_GIVE_UP_MS = 30_000;
 const GAVE_UP = 'Não foi possível reconectar ao servidor.';
 const TAKEN_OVER = 'Sua vaga na sala foi aberta em outra aba ou janela.';
-
-/** A request failed for lack of a connection or an answer (not because the server refused it). */
-export function isConnectionFailure(reason: string): boolean {
-  return reason === LOST_CONNECTION || reason === NO_ANSWER || reason === NOT_CONNECTED;
-}
 
 /** Failure codes meaning the stored seat token will never work again. */
 const DEAD_SEAT: ReadonlySet<FailureCode | undefined> = new Set<FailureCode | undefined>(['INVALID_SESSION', 'ROOM_GONE']);
