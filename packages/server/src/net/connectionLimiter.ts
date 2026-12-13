@@ -45,10 +45,7 @@ export class ConnectionLimiter {
   admit(socket: Socket, next: (err?: Error) => void): void {
     try {
       const ip = this.clientIp(socket);
-      if (this.opts.logClientIp) {
-        const xff = socket.handshake.headers['x-forwarded-for'];
-        console.log(`conexão: ip=${ip} x-forwarded-for=${JSON.stringify(xff ?? null)} peer=${socket.handshake.address}`);
-      }
+      if (this.opts.logClientIp) logAddress(socket, ip);
       const open = this.openPerIp.get(ip) ?? 0;
       if (open >= (this.opts.maxPerIp ?? MAX_CONNECTIONS_PER_IP)) {
         next(new Error(TOO_MANY_CONNECTIONS));
@@ -76,4 +73,10 @@ export class ConnectionLimiter {
     else this.openPerIp.set(ip, n);
     this.ipBySocket.delete(socketId);
   }
+}
+
+/** `LOG_CLIENT_IP`: the chosen address next to the raw header and TCP peer, to confirm TRUST_PROXY_HOPS after a deploy. */
+function logAddress(socket: Socket, ip: string): void {
+  const xff = socket.handshake.headers['x-forwarded-for'];
+  console.log(`conexão: ip=${ip} x-forwarded-for=${JSON.stringify(xff ?? null)} peer=${socket.handshake.address}`);
 }
