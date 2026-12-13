@@ -11,11 +11,11 @@
   "dependencies": {
     "@truco/engine": "*",
     "@truco/protocol": "*",
-    "socket.io": "^4.8.4"
+    "socket.io": "^4.8.4",
+    "tsx": "^4.23.16"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
-    "socket.io-client": "^4.8.4",
-    "tsx": "^4.23.16"
+    "socket.io-client": "^4.8.4"
   }
 }
