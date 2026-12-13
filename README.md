@@ -11,11 +11,21 @@ npm test --workspaces             # motor + cliente (vitest)
 npm run build -w @truco/client    # checagem de tipos + build de produção
 ```
 
+## Jogo em rede (fase 2)
+
+```sh
+npm run dev -w @truco/server      # http://localhost:3001 (PORT, CORS_ORIGIN opcionais)
+npm run dev -w @truco/client      # http://localhost:5173
+```
+
+No cliente, "Criar sala" fala com `VITE_SERVER_URL` (padrão `http://localhost:3001` em dev). Em produção o cliente fica no GitHub Pages e o servidor no Render: veja `render.yaml` e `docs/superpowers/notes/2026-12-13-deploy-fase2.md` (passos manuais). Sem `SERVER_URL` configurada no GitHub, o botão mostra "Servidor indisponível".
+
 ## Pacotes
 
 - `packages/engine` (`@truco/engine`): regras puras e determinísticas (baralho, vazas, apostas, mão de onze/ferro, partida), bots e `viewFor`/`filterEvent` (o cliente nunca recebe cartas ocultas). Sem dependência de DOM.
 - `packages/client` (`@truco/client`): Phaser, cenas Boot/Menu/Table/End, animações por fila de eventos e `GameTransport` (hoje `LocalTransport`, que roda o motor e os bots no navegador).
-- `packages/server`: ainda não existe (fase 2).
+- `packages/protocol` (`@truco/protocol`): só tipos das mensagens socket.io compartilhadas por client e servidor.
+- `packages/server` (`@truco/server`): servidor autoritativo (Node + socket.io, roda via tsx). Salas privadas em memória, bots nas vagas vazias e nas quedas. `GET /healthz` para healthcheck.
 
 ## Parâmetros de URL
 
@@ -39,5 +49,5 @@ npm run build -w @truco/client    # checagem de tipos + build de produção
 ## Roadmap
 
 - Fase 1 (atual): partida local contra bots.
-- Fase 2: sala privada via socket.io (servidor autoritativo, mesmo motor, novo `GameTransport`).
+- Fase 2 (implementada): sala privada via socket.io (servidor autoritativo, mesmo motor, novo `GameTransport`).
 - Fase 3: pareamento automático.

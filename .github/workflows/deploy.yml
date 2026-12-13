@@ -26,6 +26,8 @@ jobs:
       - run: npm ci
       - run: npm test --workspaces
       - run: npm run build -w @truco/client
+        env:
+          VITE_SERVER_URL: ${{ vars.SERVER_URL }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: packages/client/dist

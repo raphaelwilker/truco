@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: truco-server
+    runtime: node
+    plan: free
+    buildCommand: npm ci
+    startCommand: npm run start -w @truco/server
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: CORS_ORIGIN
+        value: https://raphaelwilker.github.io
+      # Atrás do proxy do Render o IP do cliente vem em x-forwarded-for (ver nota de deploy).
+      - key: TRUST_PROXY
+        value: "true"
