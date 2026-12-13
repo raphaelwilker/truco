@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import type { Action, PlayerView, Seat, Team } from '@truco/engine';
+import { isLegal, type Action, type PlayerView, type Seat, type Team } from '@truco/engine';
 import { matchesView } from '../displayState';
 import { EventQueue } from '../eventQueue';
 import { betDialogModel, elevenDialogModel } from '../dialogModel';
@@ -76,6 +76,11 @@ export class TableScene extends Phaser.Scene {
   /** Debug only: every `cardPlayed` event received (screen seats). */
   private playedLog: Array<{ seat: Seat; card: unknown }> = [];
   private ending = false;
+  /**
+   * The match-over view has arrived: the transport is stopped at once, so a rematch dealt while the final
+   * animations still play waits in the session for the next table instead of replacing this match's end.
+   */
+  private matchOver = false;
   /** Debug only: how many `handStarted` events this scene received. */
   private handsStarted = 0;
 
@@ -91,6 +96,7 @@ export class TableScene extends Phaser.Scene {
     this.awaitingUpdate = false;
     // sendSeq is never reset: Phaser reuses this instance, and a late failure from the previous match must not match a new send.
     this.ending = false;
+    this.matchOver = false;
     this.handsStarted = 0;
     this.sentLog = [];
     this.playedLog = [];
@@ -138,7 +144,7 @@ export class TableScene extends Phaser.Scene {
     }
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.teardown());
     this.transport.onUpdate((u) => {
-      if (this.ending) return;
+      if (this.ending || this.matchOver) return;
       this.handsStarted += u.events.filter((e) => e.type === 'handStarted').length;
       if (import.meta.env.DEV) for (const e of u.events) if (e.type === 'cardPlayed') this.playedLog.push({ seat: e.seat, card: e.card });
       this.latest = u.view;
@@ -149,6 +155,10 @@ export class TableScene extends Phaser.Scene {
           await playEvent(this, e, this.ctx);
           this.syncMusic();
         });
+      }
+      if (u.view.phase === 'matchOver') {
+        this.matchOver = true;
+        this.transport.stop();
       }
       if (!this.queue.busy) this.settle();
       else this.refreshInput();
@@ -237,7 +247,7 @@ export class TableScene extends Phaser.Scene {
   }
 
   private inputEnabled(): boolean {
-    return this.latest !== null && !this.ending && !this.queue.busy && !this.awaitingUpdate;
+    return this.latest !== null && !this.ending && !this.matchOver && !this.queue.busy && !this.awaitingUpdate;
   }
 
   private refreshInput(): void {
@@ -255,8 +265,7 @@ export class TableScene extends Phaser.Scene {
   /** A dialog button was clicked: send its (legal) action once. */
   private sendDialogAction(action: Action): void {
     if (!this.inputEnabled() || !this.latest) return;
-    const key = JSON.stringify(action);
-    if (this.latest.legal.some((a) => JSON.stringify(a) === key)) this.send(action);
+    if (isLegal(this.latest.legal, action)) this.send(action);
   }
 
   private onSlotClick(slot: number): void {

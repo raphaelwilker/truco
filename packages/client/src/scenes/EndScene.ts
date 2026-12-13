@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 import type { Team } from '@truco/engine';
 import { STAGE } from '../layout';
-import { newMatchSeed } from '../session';
+import { isFastMode, newMatchSeed } from '../session';
 import { displayScore } from '../ui/score';
 import { TEAM_COLOR } from '../ui/Hud';
 import { TableBackground } from '../ui/TableBackground';
@@ -10,6 +10,9 @@ import { makeText } from '../ui/text';
 import { LOCAL_SEATS, victoryText } from '../ui/seatNames';
 import type { NetworkSession } from '../network/NetworkSession';
 import { isCreator, startOnlineTable, untilShutdown, watchConnection } from './online';
+
+/** Online: how long the result shows at least before a rematch already dealt takes over. */
+const MIN_RESULT_MS = 2500;
 
 export interface EndData {
   /** Screen team (0 = the viewer's). */
@@ -27,7 +30,11 @@ export class EndScene extends Phaser.Scene {
   }
 
   create(data: EndData): void {
-    if (import.meta.env.DEV) (window as unknown as { __trucoScene: string }).__trucoScene = 'End';
+    if (import.meta.env.DEV) {
+      const w = window as unknown as { __trucoScene: string; __trucoEndCount?: number };
+      w.__trucoScene = 'End';
+      w.__trucoEndCount = (w.__trucoEndCount ?? 0) + 1;
+    }
     const won = data.winner === 0; // the viewer is always screen team 0
     const cx = STAGE.width / 2;
     new TableBackground(this);
@@ -53,10 +60,14 @@ export class EndScene extends Phaser.Scene {
     let leaving = false;
     let controls: Phaser.GameObjects.GameObject[] = [];
     const status = makeText(this, cx, 685, '', 18, '#ffb4a8');
+    // The result stays up a moment even when the rematch has already been dealt (a slower player's table).
+    const shownUntil = this.time.now + (isFastMode() ? 0 : MIN_RESULT_MS);
     const toTable = (): void => {
       if (leaving || !session.hasRunningMatchUpdate) return;
       leaving = true;
-      startOnlineTable(this, session);
+      const wait = shownUntil - this.time.now;
+      if (wait > 0) this.time.delayedCall(wait, () => startOnlineTable(this, session));
+      else startOnlineTable(this, session);
     };
     const rematch = async (): Promise<void> => {
       status.setText('');

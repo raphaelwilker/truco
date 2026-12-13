@@ -114,10 +114,10 @@ function watch(page, label) {
   page.on('pageerror', (e) => errors.push(`${label}: ${e.message}`));
 }
 
-async function openMenu(ctx, label) {
+async function openMenu(ctx, label, query = '?fast=1') {
   const page = await ctx.newPage({ viewport: { width: 1280, height: 720 } });
   watch(page, label);
-  await page.goto(`${base}/?fast=1`);
+  await page.goto(`${base}/${query}`);
   await page.waitForFunction(() => window.__trucoScene === 'Menu', null, { timeout: 15000 });
   await page.waitForTimeout(300);
   return page;
@@ -195,6 +195,17 @@ try {
   check(lobbyA.seats[0].tags.includes('criador') && lobbyA.seats[2].empty, `lobby seats ${JSON.stringify(lobbyA.seats)}`);
   await a.screenshot({ path: `${SHOTS}/online-lobby-a.png` });
   await b.screenshot({ path: `${SHOTS}/online-lobby-b.png` });
+
+  // --- a drop in the lobby frees the seat; the session enters the room again by itself and stays in the lobby
+  await b.evaluate(() => window.__trucoNet.drop());
+  await b.waitForFunction(() => window.__trucoScene === 'Lobby' && window.__trucoNet.status() === 'online' && window.__trucoLobby.seats.some((s) => s.tags.includes('você')), null, { timeout: 15000 }).then(
+    () => check(true, 'lobby drop: B entered the room again and stays in the lobby'),
+    () => check(false, 'lobby drop: B did not get back into the lobby'),
+  );
+  await a.waitForFunction(() => window.__trucoLobby.seats.filter((s) => s.name === 'Bia').length === 1, null, { timeout: 5000 }).then(
+    () => check(true, "lobby drop: A sees Bia once in the lobby"),
+    () => check(false, "lobby drop: A's lobby does not show Bia once"),
+  );
 
   await a.mouse.click(640, 595); // Iniciar
   await waitScene(a, 'Table');
@@ -283,6 +294,34 @@ try {
   await a.screenshot({ path: `${SHOTS}/online-rematch-a.png` });
   await b.screenshot({ path: `${SHOTS}/online-rematch-b.png` });
 
+  // --- rematch while B still plays the final animations: B must still see its end screen
+  // B continues this match without ?fast (real animation times), coming back through "Voltar para a sala".
+  await b.close();
+  b = await openMenu(ctxB, 'B-slow', '');
+  await b.mouse.click(640, 692);
+  await waitScene(b, 'Table', 20000);
+  const endsBefore = await b.evaluate(() => window.__trucoEndCount ?? 0);
+  await playUntil([a, b], async () => (await scene(a)) === 'End', 'second match end (A)', 400000);
+  // Stretch B's remaining animations so the rematch surely lands while they play.
+  const bBusy = await b.evaluate(() => {
+    if (window.__trucoScene !== 'Table') return false;
+    window.__truco.slow(0.2);
+    return window.__truco.busy();
+  });
+  await a.mouse.click(640, 540); // Jogar de novo, at once
+  console.log(`B still animating when A asked for the rematch: ${bBusy}`);
+  await b.waitForFunction((n) => (window.__trucoEndCount ?? 0) > n, endsBefore, { timeout: 60000 }).then(
+    () => check(true, 'B saw its end screen even though the rematch started during its final animations'),
+    () => check(false, 'B skipped its end screen (rematch consumed by the old table)'),
+  );
+  await b.evaluate(() => window.__truco && window.__truco.slow(1));
+  await b
+    .waitForFunction(() => window.__trucoScene === 'Table' && window.__truco.view() && window.__truco.view().phase !== 'matchOver' && window.__truco.view().scores.join() === '0,0', null, { timeout: 20000 })
+    .then(
+      () => check(true, 'B then joined the rematch'),
+      () => check(false, 'B did not reach the rematch table'),
+    );
+
   // --- the same seat opened in a second tab: the new tab takes it, the old one goes to the menu (no tug of war)
   const b2 = await openMenu(ctxB, 'B-tab2');
   await b2.mouse.click(640, 692); // Voltar para a sala
@@ -302,8 +341,14 @@ try {
   await stop(server);
   await a.waitForFunction(() => window.__trucoNet.status() === 'reconnecting', null, { timeout: 8000 }).catch(() => {});
   await a.screenshot({ path: `${SHOTS}/online-server-down-a.png` });
+  // A gives up from the "Reconectando…" overlay: "Sair" leaves for good.
+  await a.mouse.click(640, 430);
+  await a.waitForFunction(() => window.__trucoScene === 'Menu' && !window.__trucoMenu.resume, null, { timeout: 5000 }).then(
+    () => check(true, 'A: "Sair" on the reconnecting overlay goes to the menu and forgets the room'),
+    () => check(false, 'A: "Sair" on the reconnecting overlay did not leave'),
+  );
   server = await startServer();
-  for (const [p, n] of [[a, 'A'], [b, 'B']]) {
+  for (const [p, n] of [[b, 'B']]) {
     await p.waitForFunction(() => window.__trucoScene === 'Menu' && window.__trucoMenu.notice() !== '' && !window.__trucoMenu.resume, null, { timeout: 25000 }).then(
       async () => check(true, `${n}: server restart -> menu with notice "${await p.evaluate(() => window.__trucoMenu.notice())}"`),
       () => check(false, `${n}: server restart did not end on the menu with a notice`),
