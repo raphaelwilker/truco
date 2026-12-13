@@ -3,6 +3,7 @@ import type { Action, Seat } from '@truco/engine';
 import type { Ack, ClientToServerEvents, FailureCode, GameUpdate, RoomStateMessage, ServerToClientEvents } from '@truco/protocol';
 import { ACK_TIMEOUT_MS, NetworkTransport, type TransportLink } from './NetworkTransport';
 import { LOST_CONNECTION, NOT_CONNECTED, NO_ANSWER, isConnectionFailure } from './connectionErrors';
+import { Listeners } from './listeners';
 import { normalizeRoomCode } from './roomCode';
 import { serverUrl } from './serverUrl';
 import { clearSession, loadSession, saveSession } from './storedSession';
@@ -77,12 +78,12 @@ export class NetworkSession implements TransportLink {
   /** The room this session holds a seat in, so a dropped connection can `rejoin` it. */
   private membership: { code: string; token: string; name: string } | null = null;
   private giveUpTimer: ReturnType<typeof setTimeout> | null = null;
-  private statusListeners: Array<(s: SessionStatus) => void> = [];
+  private readonly statusListeners = new Listeners<SessionStatus>('NetworkSession');
   private socket: SessionSocket | null = null;
   private readonly factory: () => SessionSocket;
-  private roomStateListeners: Array<(s: RoomStateMessage) => void> = [];
-  private updateListeners: Array<(u: GameUpdate) => void> = [];
-  private disconnectListeners: Array<(reason: string) => void> = [];
+  private readonly roomStateListeners = new Listeners<RoomStateMessage>('NetworkSession');
+  private readonly updateListeners = new Listeners<GameUpdate>('NetworkSession');
+  private readonly disconnectListeners = new Listeners<string>('NetworkSession');
   private attached: NetworkTransport | null = null;
   private unclaimed: GameUpdate[] = [];
   /** Settles every request still waiting for an ack (on disconnect). */
@@ -208,8 +209,7 @@ export class NetworkSession implements TransportLink {
   }
 
   onStatus(cb: (s: SessionStatus) => void): () => void {
-    this.statusListeners.push(cb);
-    return () => (this.statusListeners = this.statusListeners.filter((x) => x !== cb));
+    return this.statusListeners.add(cb);
   }
 
   /** Dev/test only: closes the underlying transport as a network failure would, so socket.io reconnects. */
@@ -218,18 +218,15 @@ export class NetworkSession implements TransportLink {
   }
 
   onRoomState(cb: (s: RoomStateMessage) => void): () => void {
-    this.roomStateListeners.push(cb);
-    return () => (this.roomStateListeners = this.roomStateListeners.filter((x) => x !== cb));
+    return this.roomStateListeners.add(cb);
   }
 
   onUpdate(cb: (u: GameUpdate) => void): () => void {
-    this.updateListeners.push(cb);
-    return () => (this.updateListeners = this.updateListeners.filter((x) => x !== cb));
+    return this.updateListeners.add(cb);
   }
 
   onDisconnect(cb: (reason: string) => void): () => void {
-    this.disconnectListeners.push(cb);
-    return () => (this.disconnectListeners = this.disconnectListeners.filter((x) => x !== cb));
+    return this.disconnectListeners.add(cb);
   }
 
   /** A transport for the table; it receives every update not yet shown (see `attach`). */
@@ -269,13 +266,13 @@ export class NetworkSession implements TransportLink {
       if (s.phase === 'playing' && this.lastRoom?.phase !== 'playing') this.unclaimed = [];
       this.lastRoom = s;
       this.seat = s.yourSeat;
-      this.notify(this.roomStateListeners, s);
+      this.roomStateListeners.emit(s);
     });
     socket.on('update', (u: GameUpdate) => this.onServerUpdate(u));
     socket.on('disconnect', (reason: string) => {
       for (const settle of [...this.pendingAcks]) settle(LOST_CONNECTION);
       this.onDropped(String(reason));
-      this.notify(this.disconnectListeners, String(reason));
+      this.disconnectListeners.emit(String(reason));
     });
     socket.on('connect', () => this.onConnected());
     return socket;
@@ -326,7 +323,7 @@ export class NetworkSession implements TransportLink {
 
   private setStatus(s: SessionStatus): void {
     this._status = s;
-    this.notify(this.statusListeners, s);
+    this.statusListeners.emit(s);
   }
 
   private onServerUpdate(u: GameUpdate): void {
@@ -336,17 +333,7 @@ export class NetworkSession implements TransportLink {
       this.unclaimed.push(u);
       if (this.unclaimed.length > MAX_UNCLAIMED) this.unclaimed.shift();
     }
-    this.notify(this.updateListeners, u);
-  }
-
-  private notify<T>(listeners: Array<(x: T) => void>, x: T): void {
-    for (const cb of [...listeners]) {
-      try {
-        cb(x);
-      } catch (e) {
-        console.error('NetworkSession listener failed', e);
-      }
-    }
+    this.updateListeners.emit(u);
   }
 
   /** Emits `event` and resolves with its ack, or `{ok:false}` on timeout or disconnect; never rejects. */
