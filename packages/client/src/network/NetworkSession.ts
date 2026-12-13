@@ -294,14 +294,12 @@ export class NetworkSession implements TransportLink {
     const wasLobby = this.lastRoom?.phase === 'lobby';
     void this.recoverSeat(room.code, room.token, room.name, wasLobby).then((r) => {
       if (!this.membership) return; // left or lost meanwhile
+      // Fell again before the answer: the next reconnection tries again (the give-up timer still runs).
+      const droppedBeforeAnswer = !r.ok && (r.reason === LOST_CONNECTION || r.reason === NOT_CONNECTED);
       if (r.ok) {
         this.clearGiveUp();
         this.setStatus({ kind: 'online' });
-      } else if (r.reason === LOST_CONNECTION || r.reason === NOT_CONNECTED) {
-        // Fell again before the answer: the next reconnection tries again (the give-up timer still runs).
-      } else {
-        this.lose(r.reason, r.prefillCode);
-      }
+      } else if (!droppedBeforeAnswer) this.lose(r.reason, r.prefillCode);
     });
   }
 
