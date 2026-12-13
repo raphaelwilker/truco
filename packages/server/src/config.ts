@@ -17,12 +17,14 @@ export interface ServerEnvConfig {
 }
 
 const MAX_DELAY_MS = 60_000;
+const MAX_PROXY_HOPS = 10;
 
-function readDelay(name: string, raw: string | undefined): number | undefined {
-  if (raw === undefined || raw.trim() === '') return undefined;
-  const ms = Number(raw);
-  if (!Number.isInteger(ms) || ms < 0 || ms > MAX_DELAY_MS) throw new Error(`${name} inválido: ${raw}`);
-  return ms;
+/** An integer from 0 to `max`; `fallback` when unset or blank; anything else throws naming the variable. */
+function readBoundedInt<F>(name: string, raw: string | undefined, max: number, fallback: F): number | F {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0 || n > max) throw new Error(`${name} inválido: ${raw}`);
+  return n;
 }
 
 function readPort(raw: string | undefined): number {
@@ -30,15 +32,6 @@ function readPort(raw: string | undefined): number {
   const port = Number(raw);
   if (!Number.isInteger(port) || port < 0 || port > MAX_PORT) throw new Error(`PORT inválida: ${raw}`);
   return port;
-}
-
-const MAX_PROXY_HOPS = 10;
-
-function readHops(raw: string | undefined): number {
-  if (raw === undefined || raw.trim() === '') return 0;
-  const hops = Number(raw);
-  if (!Number.isInteger(hops) || hops < 0 || hops > MAX_PROXY_HOPS) throw new Error(`TRUST_PROXY_HOPS inválido: ${raw}`);
-  return hops;
 }
 
 function readOrigins(raw: string | undefined, nodeEnv: string | undefined): string[] {
@@ -58,14 +51,15 @@ export function readConfig(env: Record<string, string | undefined>): ServerEnvCo
   const config: ServerEnvConfig = {
     port: readPort(env.PORT),
     corsOrigin: readOrigins(env.CORS_ORIGIN, env.NODE_ENV),
-    trustProxyHops: readHops(env.TRUST_PROXY_HOPS),
-  };
-  const pace = {
-    botDelayMs: readDelay('BOT_DELAY_MS', env.BOT_DELAY_MS),
-    nextHandDelayMs: readDelay('NEXT_HAND_DELAY_MS', env.NEXT_HAND_DELAY_MS),
-    partnerWaitMs: readDelay('PARTNER_WAIT_MS', env.PARTNER_WAIT_MS),
+    trustProxyHops: readBoundedInt('TRUST_PROXY_HOPS', env.TRUST_PROXY_HOPS, MAX_PROXY_HOPS, 0),
   };
   if (env.LOG_CLIENT_IP === '1') config.logClientIp = true;
-  for (const [k, v] of Object.entries(pace)) if (v !== undefined) Object.assign(config, { [k]: v });
+  // Pace keys are set only when given, so unset ones keep the server defaults.
+  const botDelayMs = readBoundedInt('BOT_DELAY_MS', env.BOT_DELAY_MS, MAX_DELAY_MS, undefined);
+  const nextHandDelayMs = readBoundedInt('NEXT_HAND_DELAY_MS', env.NEXT_HAND_DELAY_MS, MAX_DELAY_MS, undefined);
+  const partnerWaitMs = readBoundedInt('PARTNER_WAIT_MS', env.PARTNER_WAIT_MS, MAX_DELAY_MS, undefined);
+  if (botDelayMs !== undefined) config.botDelayMs = botDelayMs;
+  if (nextHandDelayMs !== undefined) config.nextHandDelayMs = nextHandDelayMs;
+  if (partnerWaitMs !== undefined) config.partnerWaitMs = partnerWaitMs;
   return config;
 }
