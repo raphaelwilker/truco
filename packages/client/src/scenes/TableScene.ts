@@ -22,6 +22,7 @@ import { applySoundSetting } from '../ui/sfx';
 import { isTensionMoment } from '../ui/tension';
 import { nextStakeLabel } from '../ui/stakeLabel';
 import { makeText } from '../ui/text';
+import { LOCAL_SEATS } from '../ui/seatNames';
 
 const SEATS: Seat[] = [0, 1, 2, 3];
 
@@ -58,9 +59,9 @@ export class TableScene extends Phaser.Scene {
   private awaitingUpdate = false;
   /** Bumped on every send, so a late failure of an older action cannot unlock a newer one. */
   private sendSeq = 0;
-  /** Online only (screen order); shown by the seat badges once they learn names (Task 7). */
-  private seatNames: string[] | null = null;
-  private seatBots: boolean[] | null = null;
+  /** Seat names and bot flags in screen order (the fixed local ones, or the room's). */
+  private seatNames: string[] = LOCAL_SEATS.names;
+  private seatBots: boolean[] = LOCAL_SEATS.bots;
   private sentLog: Action[] = [];
   private ending = false;
   /** Debug only: how many `handStarted` events this scene received. */
@@ -82,11 +83,14 @@ export class TableScene extends Phaser.Scene {
     this.sentLog = [];
     this.resetFoldState();
     new TableBackground(this);
+    const seats = data?.mode === 'online' ? { names: [...data.names], bots: [...data.bots] } : LOCAL_SEATS;
+    this.seatNames = seats.names;
+    this.seatBots = seats.bots;
     const hands = new Map<Seat, HandView>();
     const badges = new Map<Seat, SeatBadge>();
     for (const seat of SEATS) {
       const p = badgePosition(seat);
-      badges.set(seat, new SeatBadge(this, seat, p.x, p.y));
+      badges.set(seat, new SeatBadge(this, seat, p.x, p.y, { name: seats.names[seat] ?? '', isBot: seats.bots[seat] ?? true }));
       hands.set(seat, new HandView(this, seat));
     }
     const hud = new Hud(this);
@@ -95,7 +99,7 @@ export class TableScene extends Phaser.Scene {
     hands.get(0)!.onSlotClick = (slot) => this.onSlotClick(slot);
     this.buttons.onTruco = () => this.sendFromView(trucoAction);
     this.buttons.onRun = () => this.onCorrer();
-    this.betDialog = new BetDialog(this);
+    this.betDialog = new BetDialog(this, this.seatNames);
     this.elevenDialog = new ElevenDialog(this);
     this.betDialog.onChoose = (a) => this.sendDialogAction(a);
     this.elevenDialog.onChoose = (a) => this.sendDialogAction(a);
@@ -107,11 +111,7 @@ export class TableScene extends Phaser.Scene {
     if (data?.mode === 'online') {
       // The connection belongs to the session: stop() on this transport only detaches its listeners.
       this.transport = data.transport;
-      this.seatNames = [...data.names];
-      this.seatBots = [...data.bots];
     } else {
-      this.seatNames = null;
-      this.seatBots = null;
       this.transport = new LocalTransport({
         seed: data?.seed ?? newMatchSeed(),
         initialScores: initialScoresFromUrl(),
@@ -157,7 +157,7 @@ export class TableScene extends Phaser.Scene {
     this.ending = true;
     this.transport.stop();
     const go = (): void => {
-      this.scene.start('End', { winner, scores });
+      this.scene.start('End', { winner, scores, names: this.seatNames });
     };
     if (isFastMode()) go();
     else this.time.delayedCall(1400, go);
