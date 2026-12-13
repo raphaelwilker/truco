@@ -52,3 +52,10 @@ describe('storedSession', () => {
     expect(() => clearSession()).not.toThrow();
   });
 });
+
+describe('normalizeRoomCode', () => {
+  it('trims and upper-cases', async () => {
+    const { normalizeRoomCode } = await import('../src/network/roomCode');
+    expect(normalizeRoomCode('  bcdf ')).toBe('BCDF');
+  });
+});

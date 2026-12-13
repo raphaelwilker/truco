@@ -3,6 +3,7 @@ import type { Action, Seat } from '@truco/engine';
 import type { Ack, ClientToServerEvents, FailureCode, GameUpdate, RoomStateMessage, ServerToClientEvents } from '@truco/protocol';
 import { ACK_TIMEOUT_MS, NetworkTransport, type TransportLink } from './NetworkTransport';
 import { LOST_CONNECTION, NOT_CONNECTED, NO_ANSWER, isConnectionFailure } from './connectionErrors';
+import { normalizeRoomCode } from './roomCode';
 import { serverUrl } from './serverUrl';
 import { clearSession, loadSession, saveSession } from './storedSession';
 
@@ -155,7 +156,7 @@ export class NetworkSession implements TransportLink {
     const a = await this.request('rejoin', { code, token });
     if (a.ok) {
       this.seat = a.seat;
-      this.membership = { code: code.trim().toUpperCase(), token, name };
+      this.membership = { code: normalizeRoomCode(code), token, name };
     }
     return a;
   }
@@ -165,7 +166,8 @@ export class NetworkSession implements TransportLink {
    * says the session is invalid, enters the room again with the same name. The stored session is cleared only
    * when the server says the token is dead (INVALID_SESSION, ROOM_GONE); any other failure keeps it.
    */
-  async recoverSeat(code: string, token: string, name: string, tryJoin: boolean): Promise<Recovery> {
+  async recoverSeat(rawCode: string, token: string, name: string, tryJoin: boolean): Promise<Recovery> {
+    const code = normalizeRoomCode(rawCode);
     const a = await this.rejoin(code, token, name);
     if (a.ok) return { ok: true };
     const dead = DEAD_SEAT.has(a.code);
@@ -175,7 +177,7 @@ export class NetworkSession implements TransportLink {
       if (j.ok) return { ok: true };
       if (isConnectionFailure(j.reason)) return { ok: false, reason: j.reason, dead };
       if (j.code === 'MATCH_ALREADY_STARTED') return { ok: false, reason: a.reason, dead };
-      return { ok: false, reason: lobbyDroppedMessage(code.trim().toUpperCase()), dead, prefillCode: code.trim().toUpperCase() };
+      return { ok: false, reason: lobbyDroppedMessage(code), dead, prefillCode: code };
     }
     return { ok: false, reason: a.reason, dead };
   }

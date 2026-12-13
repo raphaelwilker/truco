@@ -3,6 +3,7 @@ import { STAGE } from '../layout';
 import { newMatchSeed } from '../session';
 import { NetworkSession } from '../network/NetworkSession';
 import { MAX_NAME_LENGTH, loadPlayerName, savePlayerName } from '../network/playerName';
+import { normalizeRoomCode } from '../network/roomCode';
 import { loadSession } from '../network/storedSession';
 import { TableBackground } from '../ui/TableBackground';
 import { bigButton } from '../ui/bigButton';
@@ -108,7 +109,7 @@ export class MenuScene extends Phaser.Scene {
   }
 
   private joinRoom(): Promise<void> {
-    const code = this.codeInput.value.trim().toUpperCase();
+    const code = normalizeRoomCode(this.codeInput.value);
     if (code === '') {
       this.notice('Digite o código da sala.');
       return Promise.resolve();
