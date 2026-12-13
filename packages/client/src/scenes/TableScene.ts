@@ -21,15 +21,13 @@ import { MusicPlayer } from '../ui/MusicPlayer';
 import { applySoundSetting } from '../ui/sfx';
 import { isTensionMoment } from '../ui/tension';
 import { nextStakeLabel } from '../ui/stakeLabel';
-import { makeText } from '../ui/text';
-import { LOCAL_SEATS, droppedNames, identityAt, returnedNames, seatDisplay, type SeatDisplay } from '../ui/seatNames';
+import { LOCAL_SEATS, identityAt, seatDisplay, type SeatDisplay } from '../ui/seatNames';
+import { PresenceStrip } from '../ui/PresenceStrip';
 import { exposeSessionHooks, untilShutdown, watchConnection } from './online';
 import type { RoomStateMessage } from '@truco/protocol';
 import { devExpose, markScene } from '../devHooks';
 
 const SEATS: Seat[] = [0, 1, 2, 3];
-/** How long "Fulano voltou" stays on the strip. */
-const RETURNED_NOTICE_MS = 4000;
 
 /** Dev-only `?score=11-5` starts the match with those scores (11-11 gives an iron hand). */
 function initialScoresFromUrl(): [number, number] | undefined {
@@ -69,9 +67,7 @@ export class TableScene extends Phaser.Scene {
   /** Online only: the session that holds this seat (never stopped by the table). */
   private session: NetworkSession | null = null;
   private badges = new Map<Seat, SeatBadge>();
-  private presenceText: Phaser.GameObjects.Text | null = null;
-  private returnedUntil = 0;
-  private returnedLine = '';
+  private presence: PresenceStrip | null = null;
   private sentLog: Action[] = [];
   /** Debug only: every `cardPlayed` event received (screen seats). */
   private playedLog: Array<{ seat: Seat; card: unknown }> = [];
@@ -100,6 +96,7 @@ export class TableScene extends Phaser.Scene {
     this.handsStarted = 0;
     this.sentLog = [];
     this.playedLog = [];
+    this.presence = null;
     this.resetFoldState();
     new TableBackground(this);
     const seats: SeatDisplay = data?.mode === 'online' ? { names: [...data.seats.names], bots: [...data.seats.bots] } : LOCAL_SEATS;
@@ -134,7 +131,6 @@ export class TableScene extends Phaser.Scene {
       this.watchRoom(data.session);
     } else {
       this.session = null;
-      this.presenceText = null;
       this.transport = new LocalTransport({
         seed: data?.seed ?? newMatchSeed(),
         initialScores: initialScoresFromUrl(),
@@ -191,12 +187,8 @@ export class TableScene extends Phaser.Scene {
 
   /** Online: seat names follow the room, a strip says who dropped (a bot plays for them) or came back. */
   private watchRoom(session: NetworkSession): void {
-    this.presenceText = makeText(this, 420, 34, '', 16, '#ffe3a8', { backgroundColor: '#000000aa', padding: { x: 12, y: 6 }, align: 'center' })
-      .setDepth(300)
-      .setVisible(false);
-    this.returnedUntil = 0;
-    this.returnedLine = '';
-    let previous: RoomStateMessage | null = session.lastRoom;
+    const presence = new PresenceStrip(this);
+    this.presence = presence;
     const onRoom = (room: RoomStateMessage): void => {
       const viewer = session.seat;
       if (viewer !== null) {
@@ -204,28 +196,12 @@ export class TableScene extends Phaser.Scene {
         this.seats = seats;
         for (const [seat, badge] of this.badges) badge.setIdentity(identityAt(seats, seat));
       }
-      const back = returnedNames(previous, room, viewer);
-      if (back.length > 0) {
-        this.returnedLine = back.map((n) => `${n} voltou`).join('\n');
-        this.returnedUntil = this.time.now + RETURNED_NOTICE_MS;
-        this.time.delayedCall(RETURNED_NOTICE_MS + 50, () => this.renderPresence());
-      }
-      previous = room;
-      this.renderPresence();
+      presence.update(room, viewer);
     };
     if (session.lastRoom) onRoom(session.lastRoom);
     untilShutdown(this, session.onRoomState(onRoom));
     watchConnection(this, session);
     exposeSessionHooks(session);
-  }
-
-  private renderPresence(): void {
-    const text = this.presenceText;
-    const room = this.session?.lastRoom;
-    if (!text || !room || !text.active) return;
-    const lines = droppedNames(room, this.session?.seat ?? null).map((n) => `${n} caiu — o bot joga por ele`);
-    if (this.time.now < this.returnedUntil && this.returnedLine) lines.push(this.returnedLine);
-    text.setText(lines.join('\n')).setVisible(lines.length > 0);
   }
 
   /** Tense music at decisive moments (12-point hand, a team that could reach 12, a team at 9+), calm otherwise. */
@@ -369,7 +345,7 @@ export class TableScene extends Phaser.Scene {
       clickSlot: (slot: number) => this.onSlotClick(slot),
       seats: () => ({ names: this.seats.names, bots: this.seats.bots }),
       played: () => this.playedLog,
-      presence: () => (this.presenceText?.visible ? this.presenceText.text : ''),
+      presence: () => this.presence?.shown ?? '',
     });
   }
 }
