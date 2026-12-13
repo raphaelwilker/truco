@@ -21,6 +21,12 @@ export interface RoomStateMessage extends RoomSnapshot {
   yourSeat: Seat | null;
 }
 
+/** What one seat receives after every change: its own view plus the events filtered for it. */
+export interface GameUpdate {
+  view: PlayerView;
+  events: GameEvent[];
+}
+
 type JoinAck = (a: Ack<{ code: string; token: string; seat: Seat }>) => void;
 
 export interface ClientToServerEvents {
@@ -35,5 +41,5 @@ export interface ClientToServerEvents {
 
 export interface ServerToClientEvents {
   roomState(s: RoomStateMessage): void;
-  update(u: { view: PlayerView; events: GameEvent[] }): void;
+  update(u: GameUpdate): void;
 }

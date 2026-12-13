@@ -6,9 +6,12 @@ import {
   isLegal,
   parseAction,
   reduce,
+  SEATS,
+  teamOf,
   viewFor,
   type Action,
   type GameEvent,
+  type HandState,
   type MatchState,
   type Phase,
   type PlayerView,
@@ -17,34 +20,46 @@ import {
   type Shuffler,
   type Team,
 } from '@truco/engine';
-import type { Ack } from '@truco/protocol';
+import type { Ack, GameUpdate } from '@truco/protocol';
 import { describeError, type Scheduler } from './scheduler';
 import { ILLEGAL_MOVE, INVALID_ACTION, MATCH_NOT_RUNNING, MATCH_OVER, NOT_YOUR_SEAT } from '../messages';
 
-export interface RunnerOptions {
+/** Chooses a bot's action from its view (the engine's `chooseAction` by default). */
+export type BotPolicy = (view: PlayerView, rng: Rng) => Action | null;
+
+/** Delays of the automatic steps. */
+export interface MatchTiming {
+  /** Before a bot acts (turn, or a bet/eleven answer with no connected human on that team). */
+  botDelayMs: number;
+  /** Before a bot answers for a team that has a connected human, who may answer first. */
+  partnerWaitMs: number;
+  /** Between the end of a hand and the next deal. */
+  nextHandDelayMs: number;
+}
+
+export interface RunnerOptions extends MatchTiming {
   shuffler: Shuffler;
   scheduler: Scheduler;
   botRng: Rng;
-  botDelayMs: number;
-  partnerWaitMs: number;
-  nextHandDelayMs: number;
   isHuman(seat: Seat): boolean;
   isConnected(seat: Seat): boolean;
-  emit(seat: Seat, update: { view: PlayerView; events: GameEvent[] }): void;
-  /** Bot policy (defaults to the engine's `chooseAction`); injectable for tests. */
-  chooseBotAction?: (view: PlayerView, rng: Rng) => Action | null;
+  emit(seat: Seat, update: GameUpdate): void;
+  /** Injectable for tests. */
+  chooseBotAction?: BotPolicy;
   /** Called once if an automatic step throws; the runner has already stopped itself. */
   onError?(error: unknown): void;
 }
 
 export type SubmitResult = Ack;
 
-const SEATS: Seat[] = [0, 1, 2, 3];
-/** createMatch needs a seed, but every deal goes through the injected shuffler, so its value is never used. */
-const UNUSED_SEED = 0;
-
 /** The next automatic step: a `nextHand`, or a bot acting for one of `seats`. */
 type Plan = { kind: 'nextHand'; delay: number } | { kind: 'bot'; seats: Seat[]; delay: number };
+
+/** Identifies a plan for one state version, so rescheduling the same plan keeps its running timer. */
+function planKey(plan: Plan, version: number): string {
+  const seats = plan.kind === 'bot' ? plan.seats.join(',') : '';
+  return `${version}|${plan.kind}|${plan.delay}|${seats}`;
+}
 
 /**
  * One match on the server. Owns the engine state, validates player input, runs the bots (for empty seats and
@@ -61,9 +76,14 @@ export class MatchRunner {
   private planKey: string | null = null;
 
   constructor(private readonly opts: RunnerOptions) {
-    const m = createMatch({ seed: UNUSED_SEED, shuffler: opts.shuffler });
+    const m = this.newMatch();
     this.state = m.state;
     this.pendingEvents = m.events;
+  }
+
+  /** Every deal goes through the injected shuffler. */
+  private newMatch(): { state: MatchState; events: GameEvent[] } {
+    return createMatch({ shuffler: this.opts.shuffler });
   }
 
   get phase(): Phase {
@@ -84,7 +104,7 @@ export class MatchRunner {
   restart(): void {
     if (this.stopped) return;
     this.started = true;
-    const m = createMatch({ seed: UNUSED_SEED, shuffler: this.opts.shuffler });
+    const m = this.newMatch();
     this.state = m.state;
     this.pendingEvents = [];
     this.version++;
@@ -117,8 +137,8 @@ export class MatchRunner {
     return this.apply(action) ? { ok: true } : { ok: false, reason: ILLEGAL_MOVE };
   }
 
-  /** A seat connected or disconnected: who answers for it may have changed. */
-  connectionChanged(_seat: Seat): void {
+  /** A seat connected or disconnected: who answers for it may have changed, so the plan is recomputed. */
+  connectionChanged(): void {
     if (this.stopped || !this.started) return;
     this.schedule();
   }
@@ -157,23 +177,29 @@ export class MatchRunner {
 
   /** What should happen next on its own, if anything. */
   private plan(): Plan | null {
-    const s = this.state;
-    if (s.phase === 'matchOver') return null;
-    if (s.phase === 'handOver') return { kind: 'nextHand', delay: this.opts.nextHandDelayMs };
-    const hand = s.hand;
+    const state = this.state;
+    if (state.phase === 'matchOver') return null;
+    if (state.phase === 'handOver') return { kind: 'nextHand', delay: this.opts.nextHandDelayMs };
+    const hand = state.hand;
     if (!hand) return null;
-    let team: Team | null = null;
-    if (s.phase === 'elevenDecision') team = s.elevenTeam;
-    else if (hand.pendingBet) team = hand.pendingBet.toTeam;
-    if (team !== null) {
-      // Any seat of the team still in the hand may answer; a folded seat cannot.
-      const inHand = SEATS.filter((x) => x % 2 === team && !hand.folded[x]);
-      const bots = inHand.filter((x) => this.botControlled(x) && viewFor(s, x).legal.length > 0);
-      if (bots.length === 0) return null;
-      const humanPresent = inHand.some((x) => !this.botControlled(x));
-      return { kind: 'bot', seats: bots, delay: humanPresent ? this.opts.partnerWaitMs : this.opts.botDelayMs };
-    }
-    if (s.phase !== 'inHand' || hand.result.status !== 'pending') return null;
+    const answeringTeam = state.phase === 'elevenDecision' ? state.elevenTeam : (hand.pendingBet?.toTeam ?? null);
+    if (answeringTeam !== null) return this.planTeamAnswer(hand, answeringTeam);
+    if (state.phase !== 'inHand' || hand.result.status !== 'pending') return null;
+    return this.planTurn(hand);
+  }
+
+  /** A bet or eleven decision waits on `team`: its bots answer, after `partnerWaitMs` if a teammate is human. */
+  private planTeamAnswer(hand: HandState, team: Team): Plan | null {
+    // Any seat of the team still in the hand may answer; a folded seat cannot.
+    const seatsInHand = SEATS.filter((seat) => teamOf(seat) === team && !hand.folded[seat]);
+    const botSeats = seatsInHand.filter((seat) => this.botControlled(seat) && this.viewFor(seat).legal.length > 0);
+    if (botSeats.length === 0) return null;
+    const humanCanAnswer = seatsInHand.some((seat) => !this.botControlled(seat));
+    return { kind: 'bot', seats: botSeats, delay: humanCanAnswer ? this.opts.partnerWaitMs : this.opts.botDelayMs };
+  }
+
+  /** The seat to play is a bot (or a disconnected human): it plays after `botDelayMs`. */
+  private planTurn(hand: HandState): Plan | null {
     if (!this.botControlled(hand.turn)) return null;
     return { kind: 'bot', seats: [hand.turn], delay: this.opts.botDelayMs };
   }
@@ -182,7 +208,7 @@ export class MatchRunner {
   private schedule(): void {
     if (this.stopped) return;
     const plan = this.plan();
-    const key = plan ? `${this.version}|${plan.kind}|${plan.delay}|${plan.kind === 'bot' ? plan.seats.join(',') : ''}` : null;
+    const key = plan ? planKey(plan, this.version) : null;
     if (key !== null && key === this.planKey && this.cancelTimer) return;
     this.clearTimer();
     if (!plan) return;

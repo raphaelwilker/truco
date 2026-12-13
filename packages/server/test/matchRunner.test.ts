@@ -51,7 +51,7 @@ function setup(opts: { humans?: Seat[]; disconnected?: Seat[]; seed?: number; ch
   });
   const setConnected = (s: Seat, v: boolean) => {
     connected[s] = v;
-    runner.connectionChanged(s);
+    runner.connectionChanged();
   };
   /** Advances in small steps until `pred` holds (or fails after `maxMs`). */
   const runUntil = (pred: () => boolean, maxMs = 2_000_000, step = 50) => {

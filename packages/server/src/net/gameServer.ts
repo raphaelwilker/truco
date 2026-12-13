@@ -329,7 +329,7 @@ export class GameServer {
     }
     this.bind(socket, entry, token);
     entry.room.markConnected(token, true);
-    entry.runner?.connectionChanged(seat);
+    entry.runner?.connectionChanged();
     this.broadcastRoom(entry);
     const runner = entry.runner;
     if (runner) {
@@ -473,7 +473,7 @@ export class GameServer {
       }
     } else {
       const seat = room.markConnected(binding.token, false);
-      if (seat !== null) entry.runner?.connectionChanged(seat);
+      if (seat !== null) entry.runner?.connectionChanged();
     }
     this.broadcastRoom(entry);
   }
