@@ -25,6 +25,14 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test --workspaces
+      - name: Conferir SERVER_URL
+        env:
+          VITE_SERVER_URL: ${{ vars.SERVER_URL }}
+        run: |
+          case "$VITE_SERVER_URL" in
+            https://?*) echo "SERVER_URL ok: $VITE_SERVER_URL" ;;
+            *) echo "::error::defina a variável de Actions SERVER_URL (https://<seu-servico>.onrender.com)"; exit 1 ;;
+          esac
       - run: npm run build -w @truco/client
         env:
           VITE_SERVER_URL: ${{ vars.SERVER_URL }}

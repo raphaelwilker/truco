@@ -17,8 +17,8 @@ Em dev o cliente usa `http://localhost:3001` por padrão e o servidor libera COR
 1. No Render, crie um **Blueprint** apontando para este repositório (New > Blueprint). Ele lê o `render.yaml` da raiz: serviço web Node, plano `free`, build `npm ci`, start `npm run start -w @truco/server`, healthcheck `/healthz`. Alternativa sem Blueprint: New > Web Service com os mesmos comandos.
 2. Confirme as variáveis do serviço: `CORS_ORIGIN=https://raphaelwilker.github.io` (só a origem, sem barra final nem caminho), `NODE_ENV=production`, `TRUST_PROXY_HOPS=1` (ver "IP do cliente atrás do proxy"). O Render injeta `PORT` sozinho. Aceita várias origens separadas por vírgula.
 3. Espere o deploy ficar "Live" e abra `https://<seu-servico>.onrender.com/healthz`: deve responder `ok`.
-4. No GitHub: Settings > Secrets and variables > Actions > aba **Variables** > New repository variable: nome `SERVER_URL`, valor `https://<seu-servico>.onrender.com` (sem barra final). É variável, não segredo.
-5. Rode o workflow "Deploy GitHub Pages" (push em `master` ou Run workflow) para o build do cliente embutir `VITE_SERVER_URL`. Sem `SERVER_URL` o build cai em `localhost:3001` e o menu mostra "Não foi possível conectar ao servidor".
+4. **Obrigatório antes do próximo deploy do Pages.** No GitHub: Settings > Secrets and variables > Actions > aba **Variables** > New repository variable: nome `SERVER_URL`, valor `https://<seu-servico>.onrender.com` (sem barra final). É variável, não segredo. O workflow "Deploy GitHub Pages" agora **falha de propósito** (`::error::defina a variável de Actions SERVER_URL`) se ela estiver vazia ou não começar com `https://`: até você criá-la, nenhum deploy do Pages sai (nem o do jogo local).
+5. Rode o workflow "Deploy GitHub Pages" (push em `master` ou Run workflow) para o build do cliente embutir `VITE_SERVER_URL`.
 
 ## Limitações do plano gratuito
 

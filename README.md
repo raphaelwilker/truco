@@ -18,7 +18,7 @@ npm run dev -w @truco/server      # http://localhost:3001 (PORT, CORS_ORIGIN opc
 npm run dev -w @truco/client      # http://localhost:5173
 ```
 
-No cliente, "Criar sala" fala com `VITE_SERVER_URL` (padrão `http://localhost:3001` em dev). Em produção o cliente fica no GitHub Pages e o servidor no Render: veja `render.yaml` e `docs/superpowers/notes/2026-12-13-deploy-fase2.md` (passos manuais). Sem `SERVER_URL` configurada no GitHub, o botão mostra "Servidor indisponível".
+No cliente, "Criar sala" fala com `VITE_SERVER_URL` (padrão `http://localhost:3001` em dev). Em produção o cliente fica no GitHub Pages e o servidor no Render: veja `render.yaml` e `docs/superpowers/notes/2026-12-13-deploy-fase2.md` (passos manuais). A variável de Actions `SERVER_URL` (https) é obrigatória: sem ela o workflow do Pages falha de propósito.
 
 ## Pacotes
 
