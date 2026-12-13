@@ -1,7 +1,6 @@
 import type { Card, GameEvent, HandState, Seat, Special, Stake, Team } from './types';
-import { createDeck, manilhaFor, otherTeam, partnerOf, sameCard, STAKE_LADDER, teamOf } from './cards';
+import { createDeck, HAND_SIZE, manilhaFor, otherTeam, partnerOf, sameCard, SEAT_COUNT, SEATS, STAKE_LADDER, teamOf } from './cards';
 import type { Shuffler } from './shuffler';
-import { seededShuffler } from './shuffler';
 import { decideHand, resolveTrick } from './rules';
 
 export class IllegalActionError extends Error {
@@ -11,10 +10,6 @@ export class IllegalActionError extends Error {
   }
 }
 
-const SEATS: Seat[] = [0, 1, 2, 3];
-const SEAT_COUNT = SEATS.length;
-/** Re-exported from cards.ts (their home, to keep rules.ts free of a cycle with this module). */
-export { otherTeam, teamOf };
 const nextSeat = (seat: Seat): Seat => ((seat + 1) % SEAT_COUNT) as Seat;
 
 /** `seat` itself when it has not folded, otherwise the next seat in play order that has not. */
@@ -50,12 +45,11 @@ function closeTrickIfComplete(hand: HandState, events: GameEvent[]): HandState {
   return { ...hand, trickPlays: [], trickResults, trickLeader: leader, turn: leader, result: decideHand(trickResults) };
 }
 
-/** Deals 3 cards per seat plus the vira; the seat after the dealer opens. */
-export function dealHand(dealer: Seat, source: number | Shuffler, special: Special): HandState {
-  const shuffler = typeof source === 'number' ? seededShuffler(source) : source;
+/** Deals HAND_SIZE cards per seat plus the vira; the seat after the dealer opens. */
+export function dealHand(dealer: Seat, shuffler: Shuffler, special: Special): HandState {
   const deck = shuffler(createDeck());
-  const hands = [0, 1, 2, 3].map((s) => deck.slice(s * 3, s * 3 + 3));
-  const vira = deck[12] as Card;
+  const hands = SEATS.map((s) => deck.slice(s * HAND_SIZE, (s + 1) * HAND_SIZE));
+  const vira = deck[SEAT_COUNT * HAND_SIZE] as Card;
   const first = nextSeat(dealer);
   return {
     dealer,

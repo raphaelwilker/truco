@@ -2,11 +2,16 @@ import type { Card, Rank, Seat, Stake, Suit, Team } from './types';
 
 export const WIN_SCORE = 12;
 export const STAKE_LADDER: readonly Stake[] = [1, 3, 6, 9, 12];
+/** Every seat in play order. */
+export const SEATS: readonly Seat[] = [0, 1, 2, 3];
+export const SEAT_COUNT = SEATS.length;
+/** Cards dealt to each seat. */
+export const HAND_SIZE = 3;
 /** Seats 0 and 2 are team 0; seats 1 and 3, team 1. */
 export const teamOf = (seat: Seat): Team => (seat % 2) as Team;
 export const otherTeam = (team: Team): Team => (1 - team) as Team;
 /** The other seat of the same team. */
-export const partnerOf = (seat: Seat): Seat => ((seat + 2) % 4) as Seat;
+export const partnerOf = (seat: Seat): Seat => ((seat + SEAT_COUNT / 2) % SEAT_COUNT) as Seat;
 export const sameCard = (a: Card, b: Card): boolean => a.rank === b.rank && a.suit === b.suit;
 
 /** Ordinary strength order, weakest to strongest. */

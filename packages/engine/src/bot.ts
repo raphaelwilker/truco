@@ -1,7 +1,6 @@
 import type { Action, Card, PlayerView, Rank, Seat } from './types';
 import type { Rng } from './rng';
-import { cardStrength, MANILHA_BASE, partnerOf, RANK_ORDER, TOP_STRENGTH } from './cards';
-import { teamOf } from './hand';
+import { cardStrength, MANILHA_BASE, partnerOf, RANK_ORDER, TOP_STRENGTH, teamOf } from './cards';
 
 /**
  * Thresholds on the sum of card strengths, expressed per rank so they follow RANK_ORDER.length.

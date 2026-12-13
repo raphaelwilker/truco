@@ -70,13 +70,14 @@ describe('shuffle', () => {
 });
 
 describe('teamOf/otherTeam em cards.ts (sem ciclo rules <-> hand)', () => {
-  it('cards exporta teamOf e otherTeam; hand reexporta os mesmos', async () => {
+  it('cards exporta teamOf, otherTeam e as constantes de assento', async () => {
     const cards = await import('../src/cards');
-    const hand = await import('../src/hand');
     expect(cards.teamOf(3)).toBe(1);
     expect(cards.otherTeam(0)).toBe(1);
-    expect(hand.teamOf).toBe(cards.teamOf);
-    expect(hand.otherTeam).toBe(cards.otherTeam);
+    expect(cards.SEATS).toEqual([0, 1, 2, 3]);
+    expect(cards.SEAT_COUNT).toBe(4);
+    expect(cards.HAND_SIZE).toBe(3);
+    expect(cards.partnerOf(1)).toBe(3);
   });
   it('rules.ts nao importa hand.ts', async () => {
     const { readFileSync } = await import('node:fs');

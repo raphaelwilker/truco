@@ -1,12 +1,15 @@
 import type { Action, Card, PlayerAction, Rank, Seat, Suit } from './types';
-import { RANK_ORDER, SUIT_ORDER, sameCard } from './cards';
+import { HAND_SIZE, RANK_ORDER, SEATS, SUIT_ORDER, sameCard } from './cards';
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const hasExactKeys = (o: Record<string, unknown>, keys: string[]): boolean => {
   const own = Object.keys(o);
   return own.length === keys.length && keys.every((k) => Object.prototype.hasOwnProperty.call(o, k));
 };
-const parseSeat = (v: unknown): Seat | null => (Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 3 ? (v as Seat) : null);
+const BET_RESPONSES = ['accept', 'raise', 'run'] as const;
+type BetResponse = (typeof BET_RESPONSES)[number];
+const parseSeat = (v: unknown): Seat | null => (Number.isInteger(v) && SEATS.includes(v as Seat) ? (v as Seat) : null);
+const parseSlot = (v: unknown): number | null => (Number.isInteger(v) && (v as number) >= 0 && (v as number) < HAND_SIZE ? (v as number) : null);
 const parseCard = (v: unknown): Card | null => {
   if (!isRecord(v) || !hasExactKeys(v, ['rank', 'suit'])) return null;
   if (!RANK_ORDER.includes(v.rank as Rank) || !SUIT_ORDER.includes(v.suit as Suit)) return null;
@@ -24,17 +27,17 @@ export function parseAction(raw: unknown): PlayerAction | null {
       return card && hasExactKeys(raw, ['type', 'seat', 'card']) ? { type: 'play', seat, card } : null;
     }
     case 'playBlind': {
-      const slot = raw.slot;
-      if (!hasExactKeys(raw, ['type', 'seat', 'slot']) || !Number.isInteger(slot) || (slot as number) < 0 || (slot as number) > 2) return null;
-      return { type: 'playBlind', seat, slot: slot as number };
+      const slot = parseSlot(raw.slot);
+      if (!hasExactKeys(raw, ['type', 'seat', 'slot']) || slot === null) return null;
+      return { type: 'playBlind', seat, slot };
     }
     case 'requestBet':
     case 'fold':
       return hasExactKeys(raw, ['type', 'seat']) ? { type: raw.type, seat } : null;
     case 'respondBet': {
-      const r = raw.response;
-      if (!hasExactKeys(raw, ['type', 'seat', 'response']) || (r !== 'accept' && r !== 'raise' && r !== 'run')) return null;
-      return { type: 'respondBet', seat, response: r };
+      const response = raw.response as BetResponse;
+      if (!hasExactKeys(raw, ['type', 'seat', 'response']) || !BET_RESPONSES.includes(response)) return null;
+      return { type: 'respondBet', seat, response };
     }
     case 'decideEleven':
       return hasExactKeys(raw, ['type', 'seat', 'play']) && typeof raw.play === 'boolean'

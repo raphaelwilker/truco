@@ -1,8 +1,6 @@
 import type { Action, Card, GameEvent, MatchState, PlayerView, Seat, Special, Team } from './types';
-import { partnerOf, sameCard } from './cards';
-import { IllegalActionError, teamOf, foldSeat, requestBet, respondBet } from './hand';
-
-const SEATS: Seat[] = [0, 1, 2, 3];
+import { partnerOf, sameCard, SEATS, teamOf } from './cards';
+import { IllegalActionError, foldSeat, requestBet, respondBet } from './hand';
 
 /** Which seats' cards `seat` may see: own hand, plus the partner on an eleven hand for the eleven team. */
 function canSee(seat: Seat, target: Seat, special: Special, elevenTeam: Team | null): boolean {

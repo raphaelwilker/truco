@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { IllegalActionError, createDeck, dealHand, manilhaFor, playCard } from '../src/index';
+import { IllegalActionError, createDeck, dealHand, manilhaFor, playCard, seededShuffler } from '../src/index';
 import type { Card, HandState, Seat } from '../src/index';
 
 const c = (rank: Card['rank'], suit: Card['suit']): Card => ({ rank, suit });
@@ -31,12 +31,12 @@ function fixed(hands: Card[][], dealer: Seat = 3): HandState {
 
 describe('dealHand', () => {
   it('is deterministic for the same seed', () => {
-    expect(dealHand(3, 42, 'none')).toEqual(dealHand(3, 42, 'none'));
+    expect(dealHand(3, seededShuffler(42), 'none')).toEqual(dealHand(3, seededShuffler(42), 'none'));
   });
 
   it('deals 12 distinct cards plus a distinct vira, turn after dealer', () => {
     for (const dealer of [0, 1, 2, 3] as Seat[]) {
-      const h = dealHand(dealer, 7, 'none');
+      const h = dealHand(dealer, seededShuffler(7), 'none');
       expect(h.hands.map((x) => x.length)).toEqual([3, 3, 3, 3]);
       const all = [...h.hands.flat(), h.vira].map(key);
       expect(new Set(all).size).toBe(13);
@@ -49,15 +49,15 @@ describe('dealHand', () => {
   });
 
   it('locks bets only for iron hands', () => {
-    expect(dealHand(0, 1, 'iron').betsLocked).toBe(true);
-    expect(dealHand(0, 1, 'none').betsLocked).toBe(false);
-    expect(dealHand(0, 1, 'eleven').betsLocked).toBe(false);
+    expect(dealHand(0, seededShuffler(1), 'iron').betsLocked).toBe(true);
+    expect(dealHand(0, seededShuffler(1), 'none').betsLocked).toBe(false);
+    expect(dealHand(0, seededShuffler(1), 'eleven').betsLocked).toBe(false);
   });
 
   it('vira 3 wraps around: Q is the manilha', () => {
     let found: HandState | null = null;
     for (let seed = 0; seed < 500 && !found; seed++) {
-      const h = dealHand(0, seed, 'none');
+      const h = dealHand(0, seededShuffler(seed), 'none');
       if (h.vira.rank === '3') found = h;
     }
     expect(found).not.toBeNull();
