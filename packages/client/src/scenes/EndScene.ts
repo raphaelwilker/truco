@@ -35,6 +35,6 @@ export class EndScene extends Phaser.Scene {
       makeText(this, x, 406, String(displayScore(data.scores[t])), 38, '#ffffff');
     }
     makeText(this, cx, 390, 'x', 30, '#c9b89f');
-    bigButton(this, cx, 540, 'Jogar de novo', () => this.scene.start('Table', { seed: newMatchSeed() }));
+    bigButton(this, cx, 540, 'Jogar de novo', () => this.scene.start('Table', { mode: 'local', seed: newMatchSeed() }));
   }
 }

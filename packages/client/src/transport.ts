@@ -1,13 +1,15 @@
-import type { Action, GameEvent, PlayerView } from '@truco/engine';
+import type { Action } from '@truco/engine';
+import type { GameUpdate } from '@truco/protocol';
 
-export interface GameUpdate {
-  view: PlayerView;
-  events: GameEvent[];
-}
+export type { GameUpdate };
+
+/** Outcome of an action: accepted, or refused with a reason (illegal, server error, timeout...). */
+export type SendResult = { ok: true } | { ok: false; reason: string };
 
 export interface GameTransport {
   start(): void;
-  send(action: Action): void;
+  /** Never rejects: failures resolve `{ ok: false, reason }`. */
+  send(action: Action): Promise<SendResult>;
   /** Stops timers and drops listeners; nothing is delivered afterwards. */
   stop(): void;
   onUpdate(cb: (u: GameUpdate) => void): void;

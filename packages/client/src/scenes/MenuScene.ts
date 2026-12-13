@@ -16,6 +16,6 @@ export class MenuScene extends Phaser.Scene {
     const cx = STAGE.width / 2;
     makeText(this, cx, 220, 'TRUCO', 150, '#f7f1df', { fontStyle: 'bold italic', padding: { x: 20, y: 10 } }).setStroke('#1a0f07', 12);
     makeText(this, cx, 340, 'Você e o Bot 3 contra o Bot 2 e o Bot 4', 20, '#c9b89f');
-    bigButton(this, cx, 450, 'Jogar', () => this.scene.start('Table', { seed: newMatchSeed() }));
+    bigButton(this, cx, 450, 'Jogar', () => this.scene.start('Table', { mode: 'local', seed: newMatchSeed() }));
   }
 }
