@@ -177,6 +177,10 @@ describe('eleven and iron hands', () => {
     expect(state.hand?.special).toBe('eleven');
     expect(state.elevenTeam).toBe(0);
     expect(events.map((e) => e.type)).toEqual(['handStarted', 'elevenDecision']);
+    expect(events[0]).toMatchObject({ type: 'handStarted', elevenTeam: 0 });
+    expect(createMatch({ seed: 1, initialScores: [3, 11] }).events[0]).toMatchObject({ elevenTeam: 1 });
+    expect(createMatch({ seed: 1 }).events[0]).toMatchObject({ elevenTeam: null });
+    expect(createMatch({ seed: 1, initialScores: [11, 11] }).events[0]).toMatchObject({ elevenTeam: null });
     expect(() => reduce(state, { type: 'decideEleven', seat: 1, play: true })).toThrow(IllegalActionError);
     expect(() => reduce(state, { type: 'play', seat: 0, card: (state.hand as HandState).hands[0]![0] as Card })).toThrow(
       IllegalActionError,

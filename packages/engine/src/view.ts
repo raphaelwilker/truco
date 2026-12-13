@@ -1,5 +1,6 @@
 import type { Action, Card, GameEvent, MatchState, PlayerView, Seat, Special, Team } from './types';
-import { IllegalActionError, foldSeat, requestBet, respondBet } from './hand';
+import { partnerOf, sameCard } from './cards';
+import { IllegalActionError, teamOf, foldSeat, requestBet, respondBet } from './hand';
 
 const SEATS: Seat[] = [0, 1, 2, 3];
 
@@ -7,7 +8,7 @@ const SEATS: Seat[] = [0, 1, 2, 3];
 function canSee(seat: Seat, target: Seat, special: Special, elevenTeam: Team | null): boolean {
   if (special === 'iron') return false;
   if (target === seat) return true;
-  return special === 'eleven' && elevenTeam === seat % 2 && target === (seat + 2) % 4;
+  return special === 'eleven' && elevenTeam === teamOf(seat) && target === partnerOf(seat);
 }
 
 const allowed = (fn: () => unknown): boolean => {
@@ -24,7 +25,7 @@ export function legalActions(state: MatchState, seat: Seat): Action[] {
   const hand = state.hand;
   if (state.phase === 'handOver') return [{ type: 'nextHand' }];
   if (state.phase === 'elevenDecision') {
-    return state.elevenTeam === seat % 2
+    return state.elevenTeam === teamOf(seat)
       ? [{ type: 'decideEleven', seat, play: true }, { type: 'decideEleven', seat, play: false }]
       : [];
   }
@@ -75,9 +76,8 @@ export function viewFor(state: MatchState, seat: Seat): PlayerView {
 export function filterEvent(event: GameEvent, seat: Seat): GameEvent {
   switch (event.type) {
     case 'handStarted': {
-      const elevenTeam: Team | null = event.special === 'eleven' ? (event.scores[0] === 11 ? 0 : 1) : null;
       const hands = event.hands.map((h, s): Card[] | null =>
-        h && canSee(seat, s as Seat, event.special, elevenTeam) ? h.map((c) => ({ ...c })) : null,
+        h && canSee(seat, s as Seat, event.special, event.elevenTeam) ? h.map((c) => ({ ...c })) : null,
       );
       return { ...event, hands };
     }

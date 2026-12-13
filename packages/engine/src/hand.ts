@@ -1,6 +1,7 @@
 import type { Card, GameEvent, HandState, Seat, Special, Stake, Team } from './types';
-import { createDeck, manilhaFor } from './cards';
-import { mulberry32, shuffle } from './rng';
+import { createDeck, manilhaFor, partnerOf, sameCard, STAKE_LADDER } from './cards';
+import type { Shuffler } from './shuffler';
+import { seededShuffler } from './shuffler';
 import { decideHand, resolveTrick } from './rules';
 
 export class IllegalActionError extends Error {
@@ -24,8 +25,6 @@ function firstActiveFrom(folded: boolean[], seat: Seat): Seat {
 }
 
 const nextActive = (folded: boolean[], seat: Seat): Seat => firstActiveFrom(folded, nextSeat(seat));
-
-const partnerOf = (seat: Seat): Seat => ((seat + SEAT_COUNT / 2) % SEAT_COUNT) as Seat;
 
 /**
  * Who opens the next trick: the winner, or the winner's partner when the winner has folded (so the winning team
@@ -52,8 +51,9 @@ function closeTrickIfComplete(hand: HandState, events: GameEvent[]): HandState {
 }
 
 /** Deals 3 cards per seat plus the vira; the seat after the dealer opens. */
-export function dealHand(dealer: Seat, seed: number, special: Special): HandState {
-  const deck = shuffle(createDeck(), mulberry32(seed));
+export function dealHand(dealer: Seat, source: number | Shuffler, special: Special): HandState {
+  const shuffler = typeof source === 'number' ? seededShuffler(source) : source;
+  const deck = shuffler(createDeck());
   const hands = [0, 1, 2, 3].map((s) => deck.slice(s * 3, s * 3 + 3));
   const vira = deck[12] as Card;
   const first = nextSeat(dealer);
@@ -82,7 +82,7 @@ export function playCard(hand: HandState, seat: Seat, card: Card): HandStep {
   if (hand.pendingBet) throw new IllegalActionError('bet pending');
   if (seat !== hand.turn) throw new IllegalActionError('not your turn');
   if (hand.folded[seat]) throw new IllegalActionError('folded');
-  const idx = (hand.hands[seat] ?? []).findIndex((c) => c.rank === card.rank && c.suit === card.suit);
+  const idx = (hand.hands[seat] ?? []).findIndex((c) => sameCard(c, card));
   if (idx < 0) throw new IllegalActionError('card not in hand');
 
   const hands = hand.hands.map((h, s) => (s === seat ? h.filter((_, i) => i !== idx) : [...h]));
@@ -117,7 +117,7 @@ export function foldSeat(hand: HandState, seat: Seat): HandStep {
   return { hand: closeTrickIfComplete({ ...hand, folded, hands, turn, trickLeader }, events), events };
 }
 
-const NEXT_STAKE: Partial<Record<Stake, Stake>> = { 1: 3, 3: 6, 6: 9, 9: 12 };
+const nextStake = (stake: Stake): Stake | undefined => STAKE_LADDER[STAKE_LADDER.indexOf(stake) + 1];
 
 /** Proposes the next stake on the ladder. Only on the seat's turn; throws IllegalActionError otherwise. */
 export function requestBet(hand: HandState, seat: Seat): HandStep {
@@ -127,7 +127,7 @@ export function requestBet(hand: HandState, seat: Seat): HandStep {
   if (seat !== hand.turn) throw new IllegalActionError('not your turn');
   if (hand.folded[seat]) throw new IllegalActionError('folded');
   if (hand.lastRaiserTeam === teamOf(seat)) throw new IllegalActionError('your team raised last');
-  const proposed = NEXT_STAKE[hand.stake];
+  const proposed = nextStake(hand.stake);
   if (proposed === undefined) throw new IllegalActionError('stake already at maximum');
   const pendingBet = { requester: seat, toTeam: otherTeam(teamOf(seat)), proposed };
   return { hand: { ...hand, pendingBet }, events: [{ type: 'betRequested', seat, stake: proposed }] };
@@ -153,7 +153,7 @@ export function respondBet(
     };
   }
   if (response === 'raise') {
-    const proposed = NEXT_STAKE[bet.proposed];
+    const proposed = nextStake(bet.proposed);
     if (proposed === undefined) throw new IllegalActionError('stake already at maximum');
     const pendingBet = { requester: seat, toTeam: requesterTeam, proposed };
     // A raise implicitly accepts the proposed stake.

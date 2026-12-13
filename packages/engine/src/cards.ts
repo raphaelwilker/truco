@@ -1,4 +1,10 @@
-import type { Card, Rank, Suit } from './types';
+import type { Card, Rank, Seat, Stake, Suit } from './types';
+
+export const WIN_SCORE = 12;
+export const STAKE_LADDER: readonly Stake[] = [1, 3, 6, 9, 12];
+/** The other seat of the same team. */
+export const partnerOf = (seat: Seat): Seat => ((seat + 2) % 4) as Seat;
+export const sameCard = (a: Card, b: Card): boolean => a.rank === b.rank && a.suit === b.suit;
 
 /** Ordinary strength order, weakest to strongest. */
 export const RANK_ORDER: readonly Rank[] = ['Q', 'J', 'K', 'A', '2', '3'];
