@@ -130,10 +130,10 @@ export class MenuScene extends Phaser.Scene {
       const session = await this.connect();
       if (!session) return;
       // A lobby seat is freed by a drop: recoverSeat then enters the room again with the same name.
-      const r = await session.recoverSeat(stored.code, stored.token, stored.name, { rejoinLobbyByName: true });
-      if (!r.ok) {
+      const recovery = await session.recoverSeat(stored.code, stored.token, stored.name, { rejoinLobbyByName: true });
+      if (!recovery.ok) {
         session.close(); // recoverSeat already dropped the stored token if the server said it is dead
-        this.scene.restart({ notice: r.reason, code: r.prefillCode });
+        this.scene.restart({ notice: recovery.reason, code: recovery.prefillCode });
         return;
       }
       if (session.lastRoom?.phase === 'lobby') this.scene.start('Lobby', { session });

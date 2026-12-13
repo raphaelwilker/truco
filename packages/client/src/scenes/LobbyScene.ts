@@ -66,9 +66,9 @@ export class LobbyScene extends Phaser.Scene {
     if (this.starting) return;
     this.starting = true;
     this.statusText.setText('Iniciando…');
-    const a = await this.session.startMatch();
+    const ack = await this.session.startMatch();
     this.starting = false;
-    if (!a.ok && this.scene.isActive()) this.statusText.setText(a.reason);
+    if (!ack.ok && this.scene.isActive()) this.statusText.setText(ack.reason);
   }
 
   /** Redraws the seat list and the creator's controls from the latest room state. */

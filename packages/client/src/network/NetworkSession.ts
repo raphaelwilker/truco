@@ -41,6 +41,11 @@ const MAX_UNCLAIMED = 64;
 /** After a drop, how long "Reconectando…" may last before the session gives up. */
 export const RECONNECT_GIVE_UP_MS = 30_000;
 const GAVE_UP = 'Não foi possível reconectar ao servidor.';
+const BAD_ANSWER = 'resposta inválida do servidor';
+const SEND_FAILED = 'falha ao enviar';
+/** socket.io disconnect reasons: our own `disconnect()`, and the server closing this connection. */
+const CLIENT_CLOSED = 'io client disconnect';
+const SERVER_CLOSED = 'io server disconnect';
 const TAKEN_OVER = 'Sua vaga na sala foi aberta em outra aba ou janela.';
 
 /** Failure codes meaning the stored seat token will never work again. */
@@ -141,25 +146,25 @@ export class NetworkSession implements TransportLink {
   }
 
   async createRoom(name: string): Promise<JoinResult> {
-    const a = await this.request('createRoom', { name });
-    if (a.ok) this.enterRoom(a, name);
-    return a;
+    const ack = await this.request('createRoom', { name });
+    if (ack.ok) this.enterRoom(ack, name);
+    return ack;
   }
 
   async joinRoom(code: string, name: string): Promise<JoinResult> {
-    const a = await this.request('joinRoom', { code, name });
-    if (a.ok) this.enterRoom(a, name);
-    return a;
+    const ack = await this.request('joinRoom', { code, name });
+    if (ack.ok) this.enterRoom(ack, name);
+    return ack;
   }
 
   /** `name` is kept for re-entering a lobby (see `recoverSeat`). */
   async rejoin(code: string, token: string, name = this.membership?.name ?? ''): Promise<Ack<{ seat: Seat }>> {
-    const a = await this.request('rejoin', { code, token });
-    if (a.ok) {
-      this.seat = a.seat;
+    const ack = await this.request('rejoin', { code, token });
+    if (ack.ok) {
+      this.seat = ack.seat;
       this.membership = { code: normalizeRoomCode(code), token, name };
     }
-    return a;
+    return ack;
   }
 
   /**
@@ -169,18 +174,18 @@ export class NetworkSession implements TransportLink {
    */
   async recoverSeat(rawCode: string, token: string, name: string, opts: { rejoinLobbyByName: boolean }): Promise<Recovery> {
     const code = normalizeRoomCode(rawCode);
-    const a = await this.rejoin(code, token, name);
-    if (a.ok) return { ok: true };
-    const dead = DEAD_SEAT.has(a.code);
+    const rejoined = await this.rejoin(code, token, name);
+    if (rejoined.ok) return { ok: true };
+    const dead = DEAD_SEAT.has(rejoined.code);
     if (dead) forgetStoredToken(token);
-    if (a.code === 'INVALID_SESSION' && opts.rejoinLobbyByName) {
-      const j = await this.joinRoom(code, name);
-      if (j.ok) return { ok: true };
-      if (isConnectionFailure(j.reason)) return { ok: false, reason: j.reason, dead };
-      if (j.code === 'MATCH_ALREADY_STARTED') return { ok: false, reason: a.reason, dead };
+    if (rejoined.code === 'INVALID_SESSION' && opts.rejoinLobbyByName) {
+      const joined = await this.joinRoom(code, name);
+      if (joined.ok) return { ok: true };
+      if (isConnectionFailure(joined.reason)) return { ok: false, reason: joined.reason, dead };
+      if (joined.code === 'MATCH_ALREADY_STARTED') return { ok: false, reason: rejoined.reason, dead };
       return { ok: false, reason: lobbyDroppedMessage(code), dead, prefillCode: code };
     }
-    return { ok: false, reason: a.reason, dead };
+    return { ok: false, reason: rejoined.reason, dead };
   }
 
   startMatch(): Promise<Ack> {
@@ -251,11 +256,11 @@ export class NetworkSession implements TransportLink {
     if (this.attached === t) this.attached = null;
   }
 
-  private enterRoom(a: { code: string; token: string; seat: Seat }, name: string): void {
-    this.seat = a.seat;
+  private enterRoom(joined: { code: string; token: string; seat: Seat }, name: string): void {
+    this.seat = joined.seat;
     this.unclaimed = [];
-    this.membership = { code: a.code, token: a.token, name };
-    saveSession({ code: a.code, token: a.token, name });
+    this.membership = { code: joined.code, token: joined.token, name };
+    saveSession({ code: joined.code, token: joined.token, name });
   }
 
   private createSocket(): SessionSocket {
@@ -279,9 +284,9 @@ export class NetworkSession implements TransportLink {
   }
 
   private onDropped(reason: string): void {
-    if (!this.membership || reason === 'io client disconnect') return;
+    if (!this.membership || reason === CLIENT_CLOSED) return;
     // The server closed this connection itself: another tab took the seat over. Rejoining would steal it back.
-    if (reason === 'io server disconnect') return this.lose(TAKEN_OVER);
+    if (reason === SERVER_CLOSED) return this.lose(TAKEN_OVER);
     if (this._status.kind === 'reconnecting') return;
     this.giveUpTimer = setTimeout(() => this.lose(GAVE_UP), RECONNECT_GIVE_UP_MS);
     this.setStatus({ kind: 'reconnecting' });
@@ -292,14 +297,14 @@ export class NetworkSession implements TransportLink {
     const room = this.membership;
     if (!room || this._status.kind !== 'reconnecting') return;
     const rejoinLobbyByName = this.lastRoom?.phase === 'lobby';
-    void this.recoverSeat(room.code, room.token, room.name, { rejoinLobbyByName }).then((r) => {
+    void this.recoverSeat(room.code, room.token, room.name, { rejoinLobbyByName }).then((recovery) => {
       if (!this.membership) return; // left or lost meanwhile
       // Fell again before the answer: the next reconnection tries again (the give-up timer still runs).
-      const droppedBeforeAnswer = !r.ok && (r.reason === LOST_CONNECTION || r.reason === NOT_CONNECTED);
-      if (r.ok) {
+      const droppedBeforeAnswer = !recovery.ok && (recovery.reason === LOST_CONNECTION || recovery.reason === NOT_CONNECTED);
+      if (recovery.ok) {
         this.clearGiveUp();
         this.setStatus({ kind: 'online' });
-      } else if (!droppedBeforeAnswer) this.lose(r.reason, r.prefillCode);
+      } else if (!droppedBeforeAnswer) this.lose(recovery.reason, recovery.prefillCode);
     });
   }
 
@@ -341,25 +346,25 @@ export class NetworkSession implements TransportLink {
     if (!socket?.connected) return Promise.resolve({ ok: false, reason: NOT_CONNECTED } as R);
     return new Promise<R>((resolve) => {
       let done = false;
-      const settle = (r: R): void => {
+      const settle = (result: R): void => {
         if (done) return;
         done = true;
         clearTimeout(timer);
         this.pendingAcks.delete(fail);
-        resolve(r);
+        resolve(result);
       };
       const fail = (reason: string): void => settle({ ok: false, reason } as R);
       const timer = setTimeout(() => fail(NO_ANSWER), ACK_TIMEOUT_MS);
       this.pendingAcks.add(fail);
       try {
-        socket.emit(event, ...payload, (a: R) => {
-          if (typeof a !== 'object' || a === null || typeof (a as { ok?: unknown }).ok !== 'boolean') {
-            fail('resposta inválida do servidor');
-          } else settle(a);
+        socket.emit(event, ...payload, (ack: R) => {
+          if (typeof ack !== 'object' || ack === null || typeof (ack as { ok?: unknown }).ok !== 'boolean') {
+            fail(BAD_ANSWER);
+          } else settle(ack);
         });
       } catch (e) {
         console.error(`NetworkSession: ${String(event)} failed`, e);
-        fail('falha ao enviar');
+        fail(SEND_FAILED);
       }
     });
   }

@@ -1,7 +1,7 @@
 import type { Action, Seat } from '@truco/engine';
 import type { Ack } from '@truco/protocol';
 import { actionToServer, eventToScreen, viewToScreen } from '../perspective';
-import type { GameTransport, GameUpdate, SendResult } from '../transport';
+import { MATCH_CLOSED, type GameTransport, type GameUpdate, type SendResult } from '../transport';
 import { NOT_CONNECTED } from './connectionErrors';
 
 /** How long an action (or any request) waits for the server's ack before giving up. */
@@ -65,7 +65,7 @@ export class NetworkTransport implements GameTransport {
   }
 
   async send(action: Action): Promise<SendResult> {
-    if (this.stopped) return { ok: false, reason: 'partida encerrada' };
+    if (this.stopped) return { ok: false, reason: MATCH_CLOSED };
     if (this.viewer === null) return { ok: false, reason: 'a partida ainda não começou' };
     if (!this.link.connected) return { ok: false, reason: NOT_CONNECTED };
     let wire: Action;

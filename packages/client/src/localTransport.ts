@@ -13,7 +13,7 @@ import {
   type Seat,
   type Team,
 } from '@truco/engine';
-import type { GameTransport, GameUpdate, SendResult } from './transport';
+import { MATCH_CLOSED, type GameTransport, type GameUpdate, type SendResult } from './transport';
 
 export interface LocalTransportOptions {
   seed: number;
@@ -65,7 +65,7 @@ export class LocalTransport implements GameTransport {
   }
 
   send(action: Action): Promise<SendResult> {
-    if (this.stopped) return Promise.resolve({ ok: false, reason: 'partida encerrada' });
+    if (this.stopped) return Promise.resolve({ ok: false, reason: MATCH_CLOSED });
     const mine = viewFor(this.state, this.humanSeat).legal;
     // `nextHand` is the transport's own step, never the human's (isLegal would accept it at hand over).
     if (action.type === 'nextHand' || !isLegal(mine, action)) {

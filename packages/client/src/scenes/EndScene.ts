@@ -71,8 +71,8 @@ export class EndScene extends Phaser.Scene {
     };
     const rematch = async (): Promise<void> => {
       status.setText('');
-      const a = await session.rematch();
-      if (!a.ok && !leaving) status.setText(a.reason);
+      const ack = await session.rematch();
+      if (!ack.ok && !leaving) status.setText(ack.reason);
     };
     const render = (): void => {
       for (const o of controls) o.destroy();
