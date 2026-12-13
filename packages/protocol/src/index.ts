@@ -1,0 +1,62 @@
+import type { GameEvent, PlayerView, Seat } from '@truco/engine';
+
+/**
+ * Stable reason codes on failed acks, so the client can decide without reading the (pt-BR) message.
+ * Only INVALID_SESSION and ROOM_GONE mean the stored seat token is dead.
+ */
+export type FailureCode =
+  | 'INVALID_SESSION'
+  | 'ROOM_GONE'
+  | 'ROOM_NOT_FOUND'
+  | 'ROOM_FULL'
+  | 'MATCH_ALREADY_STARTED'
+  | 'TOO_MANY_ATTEMPTS'
+  | 'TOO_MANY_MESSAGES'
+  | 'SERVER_FULL'
+  | 'INTERNAL_ERROR'
+  | 'OTHER';
+
+/** `code` is set on every failure the server sends; failures made on the client (timeouts) have none. */
+export type Ack<T = {}> = ({ ok: true } & T) | { ok: false; reason: string; code?: FailureCode };
+
+export interface RoomSeatInfo {
+  seat: Seat;
+  name: string;
+  kind: 'human' | 'bot' | 'empty';
+  connected: boolean;
+}
+
+export interface RoomSnapshot {
+  code: string;
+  phase: 'lobby' | 'playing' | 'finished';
+  creatorSeat: Seat;
+  seats: RoomSeatInfo[];
+}
+
+/** `roomState` as sent to one socket: the snapshot plus that socket's own seat (it moves when the lobby shifts). */
+export interface RoomStateMessage extends RoomSnapshot {
+  yourSeat: Seat | null;
+}
+
+/** What one seat receives after every change: its own view plus the events filtered for it. */
+export interface GameUpdate {
+  view: PlayerView;
+  events: GameEvent[];
+}
+
+type JoinAck = (a: Ack<{ code: string; token: string; seat: Seat }>) => void;
+
+export interface ClientToServerEvents {
+  createRoom(p: { name: string }, ack: JoinAck): void;
+  joinRoom(p: { code: string; name: string }, ack: JoinAck): void;
+  rejoin(p: { code: string; token: string }, ack: (a: Ack<{ seat: Seat }>) => void): void;
+  leaveRoom(ack?: (a: Ack) => void): void;
+  startMatch(ack: (a: Ack) => void): void;
+  rematch(ack: (a: Ack) => void): void;
+  action(p: { action: unknown }, ack: (a: Ack) => void): void;
+}
+
+export interface ServerToClientEvents {
+  roomState(s: RoomStateMessage): void;
+  update(u: GameUpdate): void;
+}

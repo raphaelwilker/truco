@@ -11,6 +11,7 @@ const started: GameEvent = {
   special: 'none',
   hands: [[c('Q', 'spades'), c('J', 'spades'), c('J', 'diamonds')], null, null, null],
   scores: [2, 5],
+  elevenTeam: null,
 };
 
 function view(over: Partial<PlayerView> = {}): PlayerView {

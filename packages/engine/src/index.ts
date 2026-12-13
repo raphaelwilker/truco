@@ -1,5 +1,7 @@
 export * from './types';
 export * from './rng';
+export * from './shuffler';
+export * from './validate';
 export * from './cards';
 export * from './rules';
 export * from './hand';

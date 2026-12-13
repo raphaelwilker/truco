@@ -1,5 +1,5 @@
 import type { HandResult, Play, Rank, Seat, TrickResult } from './types';
-import { cardStrength } from './cards';
+import { cardStrength, teamOf } from './cards';
 
 /**
  * Winner seat of a trick. When the top strength is tied between partners the team wins
@@ -12,7 +12,7 @@ export function resolveTrick(plays: Play[], manilha: Rank): Seat | null {
   const top = plays.filter((p) => cardStrength(p.card, manilha) === best);
   const first = top[0];
   if (first === undefined) return null;
-  return top.every((p) => p.seat % 2 === first.seat % 2) ? first.seat : null;
+  return top.every((p) => teamOf(p.seat) === teamOf(first.seat)) ? first.seat : null;
 }
 
 /** Hand outcome from trick results (cangar rules). */

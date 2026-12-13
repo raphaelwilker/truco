@@ -104,7 +104,7 @@ export class BootScene extends Phaser.Scene {
     for (const card of createDeck()) this.makeFace(card); // one face per card in the engine's deck
     this.makeBack();
     this.makeShadow();
-    if (isAutostart()) this.scene.start('Table', { seed: newMatchSeed() });
+    if (isAutostart()) this.scene.start('Table', { mode: 'local', seed: newMatchSeed() });
     else this.scene.start('Menu');
   }
 

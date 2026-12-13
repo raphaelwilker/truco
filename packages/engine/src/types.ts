@@ -4,6 +4,8 @@ export interface Card { rank: Rank; suit: Suit }
 export type Seat = 0 | 1 | 2 | 3;
 export type Team = 0 | 1; // seat % 2
 export type Stake = 1 | 3 | 6 | 9 | 12;
+/** Actions a player may send (`nextHand` is issued by the server). */
+export type PlayerAction = Exclude<Action, { type: 'nextHand' }>;
 export interface Play { seat: Seat; card: Card }
 export type TrickResult = Team | null; // null = empate
 export type HandResult = { status: 'pending' } | { status: 'won'; team: Team } | { status: 'draw' };
@@ -33,7 +35,7 @@ export type Action =
   | { type: 'decideEleven'; seat: Seat; play: boolean }
   | { type: 'nextHand' };
 export type GameEvent =
-  | { type: 'handStarted'; dealer: Seat; vira: Card; manilha: Rank; special: Special; hands: (Card[] | null)[]; scores: [number, number] }
+  | { type: 'handStarted'; dealer: Seat; vira: Card; manilha: Rank; special: Special; hands: (Card[] | null)[]; scores: [number, number]; elevenTeam: Team | null }
   | { type: 'elevenDecision'; team: Team }
   | { type: 'cardPlayed'; seat: Seat; card: Card }
   | { type: 'folded'; seat: Seat }

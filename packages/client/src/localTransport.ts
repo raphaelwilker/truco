@@ -2,6 +2,7 @@ import {
   chooseAction,
   createMatch,
   filterEvent,
+  isLegal,
   mulberry32,
   reduce,
   viewFor,
@@ -12,7 +13,7 @@ import {
   type Seat,
   type Team,
 } from '@truco/engine';
-import type { GameTransport, GameUpdate } from './transport';
+import { MATCH_CLOSED, type GameTransport, type GameUpdate, type SendResult } from './transport';
 
 export interface LocalTransportOptions {
   seed: number;
@@ -63,14 +64,17 @@ export class LocalTransport implements GameTransport {
     this.deliver(events);
   }
 
-  send(action: Action): void {
+  send(action: Action): Promise<SendResult> {
+    if (this.stopped) return Promise.resolve({ ok: false, reason: MATCH_CLOSED });
     const mine = viewFor(this.state, this.humanSeat).legal;
-    const key = JSON.stringify(action);
-    if (action.type === 'nextHand' || !mine.some((a) => JSON.stringify(a) === key)) {
+    // `nextHand` is the transport's own step, never the human's (isLegal would accept it at hand over).
+    if (action.type === 'nextHand' || !isLegal(mine, action)) {
       console.debug('LocalTransport: ignoring illegal action', action);
-      return;
+      return Promise.resolve({ ok: false, reason: 'ação ilegal' });
     }
+    // Applied synchronously: the update is delivered before the promise resolves.
     this.apply(action);
+    return Promise.resolve({ ok: true });
   }
 
   private apply(action: Action): void {

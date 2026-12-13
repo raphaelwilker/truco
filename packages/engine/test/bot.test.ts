@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { TOP_STRENGTH, cardStrength, chooseAction, createMatch, dealHand, mulberry32, reduce, viewFor } from '../src/index';
+import { TOP_STRENGTH, cardStrength, chooseAction, createMatch, dealHand, mulberry32, reduce, seededShuffler, viewFor } from '../src/index';
 import type { Action, Card, HandState, MatchState, Seat } from '../src/index';
 import { simulateMatch } from './helpers';
 
@@ -20,7 +20,7 @@ describe('TOP_STRENGTH calibration', () => {
     const deals = 4000;
     let strong = 0;
     for (let i = 0; i < deals; i++) {
-      const hand = dealHand(Math.floor(rng() * 4) as Seat, Math.floor(rng() * MAX_SEED), 'none');
+      const hand = dealHand(Math.floor(rng() * 4) as Seat, seededShuffler(Math.floor(rng() * MAX_SEED)), 'none');
       const tops = hand.hands[0]!.filter((card) => cardStrength(card, hand.manilha) >= TOP_STRENGTH).length;
       if (tops >= 2) strong++;
     }

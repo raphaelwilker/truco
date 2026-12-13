@@ -95,6 +95,16 @@ describe('filterEvent', () => {
     expect(f1.hands[0]).toBeNull();
   });
 
+  it('uses the elevenTeam field of the event instead of recomputing from scores', () => {
+    const { events } = createMatch({ seed: 5, initialScores: [11, 5] });
+    const ev = events[0]!;
+    if (ev.type !== 'handStarted') throw new Error('type');
+    const forged = { ...ev, elevenTeam: null };
+    const f = filterEvent(forged, 0);
+    if (f.type !== 'handStarted') throw new Error('type');
+    expect(f.hands[2]).toBeNull();
+  });
+
   it('iron handStarted hides everything; other events pass through', () => {
     const { state, events } = createMatch({ seed: 5, initialScores: [11, 11] });
     const f = filterEvent(events[0]!, 0);

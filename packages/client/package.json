@@ -10,7 +10,9 @@
   },
   "dependencies": {
     "@truco/engine": "*",
-    "phaser": "^3.90.0"
+    "@truco/protocol": "*",
+    "phaser": "^3.90.0",
+    "socket.io-client": "^4.8.4"
   },
   "devDependencies": {
     "vite": "^8.4.2"

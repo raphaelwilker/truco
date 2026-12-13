@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import type { Action, PlayerView, Seat, Team } from '@truco/engine';
+import { isLegal, type Action, type PlayerView, type Seat, type Team } from '@truco/engine';
 import { matchesView } from '../displayState';
 import { EventQueue } from '../eventQueue';
 import { betDialogModel, elevenDialogModel } from '../dialogModel';
@@ -7,7 +7,8 @@ import { FOLD_CONFIRM_MS, clickableSlots, correrAction, legalActionForSlot, pres
 import { badgePosition, handCardPositions } from '../layout';
 import { isFastMode, newMatchSeed } from '../session';
 import { LocalTransport } from '../localTransport';
-import type { GameTransport } from '../transport';
+import type { GameTransport, SendResult } from '../transport';
+import type { NetworkSession } from '../network/NetworkSession';
 import { ActionButtons } from '../ui/ActionButtons';
 import { BetDialog, ElevenDialog } from '../ui/dialogs';
 import { HandView } from '../ui/HandView';
@@ -20,7 +21,11 @@ import { MusicPlayer } from '../ui/MusicPlayer';
 import { applySoundSetting } from '../ui/sfx';
 import { isTensionMoment } from '../ui/tension';
 import { nextStakeLabel } from '../ui/stakeLabel';
-import { makeText } from '../ui/text';
+import { LOCAL_SEATS, identityAt, seatDisplay, type SeatDisplay } from '../ui/seatNames';
+import { PresenceStrip } from '../ui/PresenceStrip';
+import { exposeSessionHooks, untilShutdown, watchConnection } from './online';
+import type { RoomStateMessage } from '@truco/protocol';
+import { devExpose, markScene } from '../devHooks';
 
 const SEATS: Seat[] = [0, 1, 2, 3];
 
@@ -33,6 +38,14 @@ function initialScoresFromUrl(): [number, number] | undefined {
   const b = Math.min(11, Number(m[2]));
   return [a, b];
 }
+
+/** Local match against bots (the default), or an online seat whose transport the lobby built. Online lists are in screen order. */
+export type TableSceneData =
+  | { mode: 'local'; seed?: number }
+  | { mode: 'online'; transport: GameTransport; seats: SeatDisplay; session: NetworkSession };
+
+/** Callers that predate `mode` pass `{ seed }`; Phaser passes `{}` when there is no data. */
+type TableSceneInput = TableSceneData | { mode?: undefined; seed?: number } | undefined;
 
 export class TableScene extends Phaser.Scene {
   private transport!: GameTransport;
@@ -47,8 +60,23 @@ export class TableScene extends Phaser.Scene {
   private latest: PlayerView | null = null;
   /** Set when an action was sent; cleared by the next update, so a double click sends once. */
   private awaitingUpdate = false;
+  /** Bumped on every send, so a late failure of an older action cannot unlock a newer one. */
+  private sendSeq = 0;
+  /** Seat names and bot flags in screen order (the fixed local ones, or the room's). */
+  private seats: SeatDisplay = LOCAL_SEATS;
+  /** Online only: the session that holds this seat (never stopped by the table). */
+  private session: NetworkSession | null = null;
+  private badges = new Map<Seat, SeatBadge>();
+  private presence: PresenceStrip | null = null;
   private sentLog: Action[] = [];
+  /** Debug only: every `cardPlayed` event received (screen seats). */
+  private playedLog: Array<{ seat: Seat; card: unknown }> = [];
   private ending = false;
+  /**
+   * The match-over view has arrived: the transport is stopped at once, so a rematch dealt while the final
+   * animations still play waits in the session for the next table instead of replacing this match's end.
+   */
+  private matchOver = false;
   /** Debug only: how many `handStarted` events this scene received. */
   private handsStarted = 0;
 
@@ -56,31 +84,38 @@ export class TableScene extends Phaser.Scene {
     super('Table');
   }
 
-  create(data?: { seed?: number }): void {
+  create(data?: TableSceneInput): void {
     const fast = isFastMode();
     if (fast) zeroDurations();
     this.queue = new EventQueue();
     this.latest = null;
     this.awaitingUpdate = false;
+    // sendSeq is never reset: Phaser reuses this instance, and a late failure from the previous match must not match a new send.
     this.ending = false;
+    this.matchOver = false;
     this.handsStarted = 0;
     this.sentLog = [];
+    this.playedLog = [];
+    this.presence = null;
     this.resetFoldState();
     new TableBackground(this);
+    const seats: SeatDisplay = data?.mode === 'online' ? { names: [...data.seats.names], bots: [...data.seats.bots] } : LOCAL_SEATS;
+    this.seats = seats;
     const hands = new Map<Seat, HandView>();
     const badges = new Map<Seat, SeatBadge>();
     for (const seat of SEATS) {
       const p = badgePosition(seat);
-      badges.set(seat, new SeatBadge(this, seat, p.x, p.y));
+      badges.set(seat, new SeatBadge(this, seat, p.x, p.y, identityAt(seats, seat)));
       hands.set(seat, new HandView(this, seat));
     }
     const hud = new Hud(this);
+    this.badges = badges;
     this.ctx = new TableContext(this, hands, hud, badges);
     this.buttons = new ActionButtons(this);
     hands.get(0)!.onSlotClick = (slot) => this.onSlotClick(slot);
     this.buttons.onTruco = () => this.sendFromView(trucoAction);
     this.buttons.onRun = () => this.onCorrer();
-    this.betDialog = new BetDialog(this);
+    this.betDialog = new BetDialog(this, () => this.seats.names);
     this.elevenDialog = new ElevenDialog(this);
     this.betDialog.onChoose = (a) => this.sendDialogAction(a);
     this.elevenDialog.onChoose = (a) => this.sendDialogAction(a);
@@ -89,15 +124,24 @@ export class TableScene extends Phaser.Scene {
     this.music = new MusicPlayer(this);
     this.music.setMood('calm');
 
-    this.transport = new LocalTransport({
-      seed: data?.seed ?? newMatchSeed(),
-      initialScores: initialScoresFromUrl(),
-      ...(fast ? { botDelayMs: 0, nextHandDelayMs: 0 } : {}),
-    });
+    if (data?.mode === 'online') {
+      // The connection belongs to the session: stop() on this transport only detaches its listeners.
+      this.transport = data.transport;
+      this.session = data.session;
+      this.watchRoom(data.session);
+    } else {
+      this.session = null;
+      this.transport = new LocalTransport({
+        seed: data?.seed ?? newMatchSeed(),
+        initialScores: initialScoresFromUrl(),
+        ...(fast ? { botDelayMs: 0, nextHandDelayMs: 0 } : {}),
+      });
+    }
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.teardown());
     this.transport.onUpdate((u) => {
-      if (this.ending) return;
+      if (this.ending || this.matchOver) return;
       this.handsStarted += u.events.filter((e) => e.type === 'handStarted').length;
+      if (import.meta.env.DEV) for (const e of u.events) if (e.type === 'cardPlayed') this.playedLog.push({ seat: e.seat, card: e.card });
       this.latest = u.view;
       this.awaitingUpdate = false;
       // Events drive the screen one by one; the view only gates input and reconciles at idle.
@@ -107,13 +151,15 @@ export class TableScene extends Phaser.Scene {
           this.syncMusic();
         });
       }
+      if (u.view.phase === 'matchOver') {
+        this.matchOver = true;
+        this.transport.stop();
+      }
       if (!this.queue.busy) this.settle();
       else this.refreshInput();
     });
-    if (import.meta.env.DEV) {
-      this.exposeDebug();
-      (window as unknown as { __trucoScene: string }).__trucoScene = 'Table';
-    }
+    this.exposeDebug();
+    markScene('Table');
     this.transport.start();
   }
 
@@ -133,10 +179,29 @@ export class TableScene extends Phaser.Scene {
     this.ending = true;
     this.transport.stop();
     const go = (): void => {
-      this.scene.start('End', { winner, scores });
+      this.scene.start('End', { winner, scores, names: this.seats.names, session: this.session ?? undefined });
     };
     if (isFastMode()) go();
     else this.time.delayedCall(1400, go);
+  }
+
+  /** Online: seat names follow the room, a strip says who dropped (a bot plays for them) or came back. */
+  private watchRoom(session: NetworkSession): void {
+    const presence = new PresenceStrip(this);
+    this.presence = presence;
+    const onRoom = (room: RoomStateMessage): void => {
+      const viewer = session.seat;
+      if (viewer !== null) {
+        const seats = seatDisplay(room, viewer);
+        this.seats = seats;
+        for (const [seat, badge] of this.badges) badge.setIdentity(identityAt(seats, seat));
+      }
+      presence.update(room, viewer);
+    };
+    if (session.lastRoom) onRoom(session.lastRoom);
+    untilShutdown(this, session.onRoomState(onRoom));
+    watchConnection(this, session);
+    exposeSessionHooks(session);
   }
 
   /** Tense music at decisive moments (12-point hand, a team that could reach 12, a team at 9+), calm otherwise. */
@@ -155,7 +220,7 @@ export class TableScene extends Phaser.Scene {
   }
 
   private inputEnabled(): boolean {
-    return this.latest !== null && !this.ending && !this.queue.busy && !this.awaitingUpdate;
+    return this.latest !== null && !this.ending && !this.matchOver && !this.queue.busy && !this.awaitingUpdate;
   }
 
   private refreshInput(): void {
@@ -173,8 +238,7 @@ export class TableScene extends Phaser.Scene {
   /** A dialog button was clicked: send its (legal) action once. */
   private sendDialogAction(action: Action): void {
     if (!this.inputEnabled() || !this.latest) return;
-    const key = JSON.stringify(action);
-    if (this.latest.legal.some((a) => JSON.stringify(a) === key)) this.send(action);
+    if (isLegal(this.latest.legal, action)) this.send(action);
   }
 
   private onSlotClick(slot: number): void {
@@ -226,22 +290,42 @@ export class TableScene extends Phaser.Scene {
   }
 
   private send(action: Action): void {
+    const seq = ++this.sendSeq;
     this.awaitingUpdate = true;
     this.sentLog.push(action);
     this.refreshInput();
+    let result: Promise<SendResult>;
     try {
-      this.transport.send(action);
+      result = this.transport.send(action);
     } catch (err) {
       // Never leave input locked if the transport fails.
-      this.awaitingUpdate = false;
-      this.refreshInput();
+      this.unlockAfterFailedSend(seq);
       console.error('send failed', err);
+      return;
     }
+    // On success the update that follows unlocks input; a refusal (illegal, timeout...) must unlock it here.
+    result.then(
+      (r) => {
+        if (r.ok) return;
+        console.warn('action refused:', r.reason);
+        this.unlockAfterFailedSend(seq);
+      },
+      (err: unknown) => {
+        console.error('send failed', err);
+        this.unlockAfterFailedSend(seq);
+      },
+    );
+  }
+
+  private unlockAfterFailedSend(seq: number): void {
+    if (this.ending || seq !== this.sendSeq || !this.awaitingUpdate) return;
+    this.awaitingUpdate = false;
+    this.refreshInput();
   }
 
   /** Read-only hooks for browser tests (Playwright). */
   private exposeDebug(): void {
-    (window as unknown as { __truco: unknown }).__truco = {
+    devExpose('__truco', {
       view: () => this.latest,
       display: () => this.ctx.display,
       busy: () => this.queue.busy,
@@ -259,6 +343,9 @@ export class TableScene extends Phaser.Scene {
       help: () => this.ctx.hud.help.visible,
       runLabel: () => this.buttons.runLabel(),
       clickSlot: (slot: number) => this.onSlotClick(slot),
-    };
+      seats: () => ({ names: this.seats.names, bots: this.seats.bots }),
+      played: () => this.playedLog,
+      presence: () => this.presence?.shown ?? '',
+    });
   }
 }

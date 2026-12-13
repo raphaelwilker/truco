@@ -1,6 +1,6 @@
-import type { Action, Card, PlayerView, Rank } from './types';
+import type { Action, Card, PlayerView, Rank, Seat } from './types';
 import type { Rng } from './rng';
-import { cardStrength, MANILHA_BASE, RANK_ORDER, TOP_STRENGTH } from './cards';
+import { cardStrength, MANILHA_BASE, partnerOf, RANK_ORDER, TOP_STRENGTH, teamOf } from './cards';
 
 /**
  * Thresholds on the sum of card strengths, expressed per rank so they follow RANK_ORDER.length.
@@ -32,7 +32,7 @@ export function chooseAction(view: PlayerView, rng: Rng): Action | null {
     legal.filter((a): a is Extract<Action, { type: T }> => a.type === type);
 
   if (view.phase === 'elevenDecision') {
-    const partner = view.hands[(seat + 2) % 4] ?? [];
+    const partner = view.hands[partnerOf(seat)] ?? [];
     const all = strengths([...mine, ...partner], view.manilha);
     const tops = countTops(all);
     const play = tops >= 2 || all.reduce((a, b) => a + b, 0) >= ELEVEN_TOTAL;
@@ -66,11 +66,11 @@ export function chooseAction(view: PlayerView, rng: Rng): Action | null {
   const manilha = view.manilha ?? DEFAULT_MANILHA;
   const str = (a: { card: Card }) => cardStrength(a.card, manilha);
   const byStrength = [...plays].sort((a, b) => str(a) - str(b));
-  const best = view.table.reduce<{ seat: number; s: number } | null>((top, p) => {
+  const best = view.table.reduce<{ seat: Seat; s: number } | null>((top, p) => {
     const v = cardStrength(p.card, manilha);
     return top === null || v > top.s ? { seat: p.seat, s: v } : top;
   }, null);
-  if (best !== null && best.seat % 2 === seat % 2) return byStrength[0] ?? null;
+  if (best !== null && teamOf(best.seat) === teamOf(seat)) return byStrength[0] ?? null;
   const winning = byStrength.find((a) => best === null || str(a) > best.s);
   return winning ?? byStrength[0] ?? null;
 }

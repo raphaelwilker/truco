@@ -114,10 +114,21 @@ ele pode ver. Ninguém consegue ver cartas alheias nem trapacear pelo navegador.
 ### Protocolo (socket.io)
 
 Mensagens do cliente: `createRoom{name}`, `joinRoom{code,name}`,
-`rejoin{code,token}`, `startMatch`, `action{action, id}`. Respostas com ack para
-todas: `ok` ou `error{reason}`. Mensagens do servidor: `roomState` (lobby: quem está
-em cada assento), `update{view, events}`, `seatConnection` (quem caiu/voltou),
-`error`.
+`rejoin{code,token}`, `leaveRoom`, `startMatch`, `rematch`, `action{action}` (a ação
+não leva `id`: a resposta vem no ack da própria mensagem). Toda mensagem do cliente
+tem ack: `{ok: true, ...}` ou `{ok: false, reason}` (motivo em português). Os acks
+substituem os antigos eventos `error` e `seatConnection`, que não existem.
+
+Mensagens do servidor: `roomState` (código, fase, assento do criador, quem está em
+cada assento e se está conectado em `seats[].connected`, mais `yourSeat`, o assento
+de quem recebe, calculado por socket) e `update{view, events}`. O estado de conexão
+de cada assento vive só em `roomState`. O token só aparece no ack de
+`createRoom`/`joinRoom`, para o próprio dono.
+
+Limites: 40 mensagens por segundo por socket (qualquer evento), 20 conexões
+simultâneas por IP, 30 tentativas falhas de `joinRoom`/`rejoin` por minuto por IP,
+500 salas no total (excedeu: ack de erro "servidor cheio"); sala de lobby sem
+ninguém é apagada na hora.
 
 ### Cliente (`packages/client`)
 

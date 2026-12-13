@@ -3,7 +3,11 @@ import type { Seat } from '@truco/engine';
 import { TEAM_COLOR } from './Hud';
 import { makeText } from './text';
 
-export const SEAT_NAMES: Record<Seat, string> = { 0: 'Juca', 1: 'Bot 2', 2: 'Bot 3', 3: 'Bot 4' };
+/** Who sits in a seat, as the badge shows it. */
+export interface SeatIdentity {
+  name: string;
+  isBot: boolean;
+}
 
 const FOLDED_LABEL = 'Correu';
 const FOLDED_ALPHA = 0.45;
@@ -12,19 +16,37 @@ const FOLDED_ALPHA = 0.45;
 export class SeatBadge {
   readonly container: Phaser.GameObjects.Container;
   private readonly foldedLabel: Phaser.GameObjects.Text;
+  private readonly avatar: Phaser.GameObjects.Graphics;
+  private readonly nameText: Phaser.GameObjects.Text;
+  private identity: SeatIdentity;
 
-  constructor(scene: Phaser.Scene, readonly seat: Seat, x: number, y: number) {
-    const g = scene.add.graphics();
-    const frame = TEAM_COLOR[(seat % 2) as 0 | 1];
+  constructor(scene: Phaser.Scene, readonly seat: Seat, x: number, y: number, identity: SeatIdentity) {
+    this.identity = { ...identity };
+    this.avatar = scene.add.graphics();
+    this.drawAvatar();
+    this.nameText = makeText(scene, 0, 44, identity.name, 16, '#f7f1df');
+    this.nameText.setStroke('#120a05', 4);
+    this.foldedLabel = makeText(scene, 0, -46, FOLDED_LABEL, 14, '#ffb4a8').setStroke('#120a05', 4).setVisible(false);
+    this.container = scene.add.container(x, y, [this.avatar, this.nameText, this.foldedLabel]);
+  }
+
+  /** New name or avatar (online seats); a no-op when nothing changed. */
+  setIdentity(identity: SeatIdentity): void {
+    if (identity.name === this.identity.name && identity.isBot === this.identity.isBot) return;
+    const redraw = identity.isBot !== this.identity.isBot;
+    this.identity = { ...identity };
+    this.nameText.setText(identity.name);
+    if (redraw) this.drawAvatar();
+  }
+
+  private drawAvatar(): void {
+    const g = this.avatar.clear();
+    const frame = TEAM_COLOR[(this.seat % 2) as 0 | 1];
     g.fillStyle(0x000000, 0.4).fillRoundedRect(-30, -26, 64, 64, 10);
     g.fillStyle(frame, 1).fillRoundedRect(-32, -32, 64, 64, 10);
     g.fillStyle(0x1a1410, 1).fillRoundedRect(-27, -27, 54, 54, 7);
-    if (seat === 0) this.human(g);
-    else this.bot(g, frame);
-    const name = makeText(scene, 0, 44, SEAT_NAMES[seat], 16, '#f7f1df');
-    name.setStroke('#120a05', 4);
-    this.foldedLabel = makeText(scene, 0, -46, FOLDED_LABEL, 14, '#ffb4a8').setStroke('#120a05', 4).setVisible(false);
-    this.container = scene.add.container(x, y, [g, name, this.foldedLabel]);
+    if (this.identity.isBot) this.bot(g, frame);
+    else this.human(g);
   }
 
   /** A seat that left the hand: badge dimmed and a small "Correu" label above the avatar. */

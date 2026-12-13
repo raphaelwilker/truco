@@ -46,6 +46,32 @@ describe('LocalTransport', () => {
     expect(JSON.stringify(updates[0]!.view)).toBe(before);
   });
 
+  it('send resolves {ok:false, reason:"ação ilegal"} for an illegal action and {ok:true} for a legal one', async () => {
+    const t = new LocalTransport({ seed: 1, botDelayMs: 0 });
+    const updates: Update[] = [];
+    t.onUpdate((u) => updates.push(u));
+    t.start();
+    const bogusBet = { type: 'respondBet', seat: 0, response: 'accept' } as const;
+    await expect(t.send(bogusBet)).resolves.toEqual({ ok: false, reason: 'ação ilegal' });
+    await expect(t.send({ type: 'nextHand' })).resolves.toEqual({ ok: false, reason: 'ação ilegal' });
+    expect(updates).toHaveLength(1);
+    const play = updates[0]!.view.legal.find((a) => a.type === 'play')!;
+    // a structurally equal copy (different key order) is still legal
+    const copy = JSON.parse(JSON.stringify({ card: (play as { card: unknown }).card, seat: 0, type: 'play' }));
+    await expect(t.send(copy)).resolves.toEqual({ ok: true });
+    expect(updates).toHaveLength(2);
+  });
+
+  it('send after stop() resolves ok:false', async () => {
+    const t = new LocalTransport({ seed: 1, botDelayMs: 0 });
+    let view: PlayerView | null = null;
+    t.onUpdate((u) => (view = u.view));
+    t.start();
+    t.stop();
+    const play = (view as unknown as PlayerView).legal.find((a) => a.type === 'play')!;
+    await expect(t.send(play)).resolves.toMatchObject({ ok: false });
+  });
+
   it('plays a whole match to matchOver with the human taking the first legal action', () => {
     const t = new LocalTransport({ seed: 7, botDelayMs: 0, nextHandDelayMs: 0 });
     let last: PlayerView | null = null;

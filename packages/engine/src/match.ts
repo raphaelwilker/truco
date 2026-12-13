@@ -1,16 +1,20 @@
 import type { Action, GameEvent, MatchState, Seat, Team } from './types';
-import { IllegalActionError, dealHand, foldSeat, otherTeam, playCard, requestBet, respondBet, teamOf } from './hand';
+import { IllegalActionError, dealHand, foldSeat, playCard, requestBet, respondBet } from './hand';
+import { otherTeam, SEAT_COUNT, teamOf, WIN_SCORE } from './cards';
+import type { Shuffler } from './shuffler';
+import { seededShuffler } from './shuffler';
 
-const WIN_SCORE = 12;
+export interface MatchDeps { shuffler?: Shuffler }
 
 /** Deals a hand for the given scores/dealer; flags eleven and iron hands. */
 function startHand(
   base: Pick<MatchState, 'seed' | 'handNumber' | 'scores' | 'dealer'>,
+  deps: MatchDeps = {},
 ): { state: MatchState; events: GameEvent[] } {
   const [a, b] = base.scores;
   const special = a === 11 && b === 11 ? 'iron' : a === 11 || b === 11 ? 'eleven' : 'none';
   const elevenTeam: Team | null = special === 'eleven' ? (a === 11 ? 0 : 1) : null;
-  const hand = dealHand(base.dealer, base.seed + base.handNumber, special);
+  const hand = dealHand(base.dealer, deps.shuffler ?? seededShuffler(base.seed + base.handNumber), special);
   const events: GameEvent[] = [
     {
       type: 'handStarted',
@@ -20,6 +24,7 @@ function startHand(
       special,
       hands: hand.hands.map((h) => h.map((c) => ({ ...c }))),
       scores: [a, b],
+      elevenTeam,
     },
   ];
   if (elevenTeam !== null) events.push({ type: 'elevenDecision', team: elevenTeam });
@@ -35,12 +40,18 @@ function startHand(
   return { state, events };
 }
 
-export function createMatch(opts: {
-  seed: number;
-  initialScores?: [number, number];
-}): { state: MatchState; events: GameEvent[] } {
+/** Without a shuffler every deal is seeded from `seed`; with one, `seed` is unused and may be omitted. */
+export type CreateMatchOptions = { initialScores?: [number, number] } & (
+  | { seed: number; shuffler?: Shuffler }
+  | { seed?: number; shuffler: Shuffler }
+);
+
+const UNSEEDED = 0;
+
+export function createMatch(opts: CreateMatchOptions): { state: MatchState; events: GameEvent[] } {
   const [a, b] = opts.initialScores ?? [0, 0];
-  return startHand({ seed: opts.seed, handNumber: 1, scores: [a, b], dealer: 3 });
+  const seed = opts.seed ?? UNSEEDED;
+  return startHand({ seed, handNumber: 1, scores: [a, b], dealer: 3 }, { shuffler: opts.shuffler });
 }
 
 /** Scores a finished hand and moves to handOver or matchOver. */
@@ -78,7 +89,7 @@ function settle(
   return endHand(next, null, 0, 'tricks', events);
 }
 
-export function reduce(state: MatchState, action: Action): { state: MatchState; events: GameEvent[] } {
+export function reduce(state: MatchState, action: Action, deps: MatchDeps = {}): { state: MatchState; events: GameEvent[] } {
   if (state.phase === 'matchOver') throw new IllegalActionError('match is over');
   const hand = state.hand;
   switch (action.type) {
@@ -88,8 +99,8 @@ export function reduce(state: MatchState, action: Action): { state: MatchState; 
         seed: state.seed,
         handNumber: state.handNumber + 1,
         scores: state.scores,
-        dealer: ((state.dealer + 1) % 4) as Seat,
-      });
+        dealer: ((state.dealer + 1) % SEAT_COUNT) as Seat,
+      }, deps);
     }
     case 'decideEleven': {
       if (state.phase !== 'elevenDecision' || !hand || state.elevenTeam === null) {

@@ -1,0 +1,21 @@
+{
+  "name": "@truco/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/main.ts",
+    "dev": "tsx watch src/main.ts",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@truco/engine": "*",
+    "@truco/protocol": "*",
+    "socket.io": "^4.8.4",
+    "tsx": "^4.23.16"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "socket.io-client": "^4.8.4"
+  }
+}
