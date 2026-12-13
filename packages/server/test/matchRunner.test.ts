@@ -1,41 +1,49 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   chooseAction,
+  HAND_SIZE,
   mulberry32,
-  shuffle,
+  partnerOf,
+  SEAT_COUNT,
+  SEATS,
+  teamOf,
+  seededShuffler,
   type Action,
   type Card,
-  type GameEvent,
   type PlayerView,
+  type Rng,
   type Seat,
-  type Shuffler,
   type Special,
   type Team,
 } from '@truco/engine';
-import { MatchRunner } from '../src/game/MatchRunner';
-import { FakeScheduler } from './fakeScheduler';
+import type { GameUpdate } from '@truco/protocol';
+import { MatchRunner, type BotPolicy } from '../src/game/MatchRunner';
 import { realScheduler } from '../src/game/scheduler';
+import { FakeScheduler } from './fakeScheduler';
+import { sequenceShuffler } from './helpers';
 
-const SEATS: Seat[] = [0, 1, 2, 3];
 const BOT_DELAY = 100;
 const PARTNER_WAIT = 10000;
 const NEXT_HAND = 500;
 
-type Update = { view: PlayerView; events: GameEvent[] };
+type Emitted = { seat: Seat; update: GameUpdate };
 
-function setup(opts: { humans?: Seat[]; disconnected?: Seat[]; seed?: number; chooseBotAction?: (v: PlayerView, rng: () => number) => Action | null; onError?: (e: unknown) => void } = {}) {
+interface SetupOptions {
+  humans?: Seat[];
+  disconnected?: Seat[];
+  seed?: number;
+  chooseBotAction?: BotPolicy;
+  onError?: (e: unknown) => void;
+}
+
+function setup(opts: SetupOptions = {}) {
   const humans = new Set<Seat>(opts.humans ?? []);
   const connected: Record<Seat, boolean> = { 0: true, 1: true, 2: true, 3: true };
   for (const s of opts.disconnected ?? []) connected[s] = false;
   const sched = new FakeScheduler();
-  const emits: Array<{ seat: Seat; update: Update }> = [];
+  const emits: Emitted[] = [];
   const decks: Card[][] = [];
-  const shuffleRng = mulberry32(opts.seed ?? 7);
-  const shuffler: Shuffler = (deck) => {
-    const d = shuffle(deck, shuffleRng);
-    decks.push(d.map((c) => ({ ...c })));
-    return d;
-  };
+  const shuffler = sequenceShuffler(opts.seed ?? 7, (deck) => decks.push(deck));
   const runner = new MatchRunner({
     shuffler,
     scheduler: sched,
@@ -70,7 +78,7 @@ const firstPlay = (v: PlayerView): Action => {
   if (!a) throw new Error(`seat ${v.seat} has no play`);
   return a;
 };
-const allEvents = (emits: Array<{ seat: Seat; update: Update }>, seat: Seat = 0) =>
+const allEvents = (emits: Emitted[], seat: Seat = 0) =>
   emits.filter((e) => e.seat === seat).flatMap((e) => e.update.events);
 
 describe('MatchRunner: start', () => {
@@ -146,102 +154,118 @@ function cardsIn(x: unknown, out: Card[] = []): Card[] {
   return out;
 }
 const key = (c: Card) => `${c.rank}-${c.suit}`;
-const teamOf = (s: Seat): Team => (s % 2) as Team;
-const partner = (s: Seat): Seat => ((s + 2) % 4) as Seat;
+
+interface LeakStats {
+  updates: number;
+  elevenHands: number;
+  ironHands: number;
+  folds: number;
+}
+
+/**
+ * Checks every new emit against the ground truth from the shuffler (never from the messages): a seat may only receive
+ * the vira, cards already played in the current hand, its own hand (not on an iron hand) and, on an eleven hand of
+ * its team, its partner's. Call the returned function after each step.
+ */
+function createLeakChecker(seed: number, emits: Emitted[], decks: Card[][], stats: LeakStats): () => void {
+  const played: Record<Seat, Set<string>> = { 0: new Set(), 1: new Set(), 2: new Set(), 3: new Set() };
+  const flags = Object.fromEntries(SEATS.map((s) => [s, { special: 'none', elevenTeam: null }])) as Record<
+    Seat,
+    { special: Special; elevenTeam: Team | null }
+  >;
+  let checked = 0;
+  return () => {
+    for (; checked < emits.length; checked++) {
+      const { seat, update } = emits[checked]!;
+      stats.updates++;
+      // dealHand gives seat s the slice [s * HAND_SIZE, (s + 1) * HAND_SIZE); the vira follows the dealt cards.
+      const deck = decks[decks.length - 1]!;
+      const dealt = SEATS.map((s) => deck.slice(s * HAND_SIZE, (s + 1) * HAND_SIZE));
+      const vira = deck[SEAT_COUNT * HAND_SIZE]!;
+      for (const e of update.events) {
+        if (e.type === 'handStarted') {
+          played[seat].clear();
+          flags[seat] = { special: e.special, elevenTeam: e.elevenTeam };
+          if (seat === 0 && e.special === 'eleven') stats.elevenHands++;
+          if (seat === 0 && e.special === 'iron') stats.ironHands++;
+        }
+        if (e.type === 'cardPlayed') played[seat].add(key(e.card));
+        if (e.type === 'folded' && seat === 0) stats.folds++;
+      }
+      const { special, elevenTeam } = flags[seat];
+      const seesPartner = special === 'eleven' && elevenTeam === teamOf(seat);
+      const allowed = new Set<string>([key(vira), ...played[seat]]);
+      if (special !== 'iron') dealt[seat]!.forEach((c) => allowed.add(key(c)));
+      if (seesPartner) dealt[partnerOf(seat)]!.forEach((c) => allowed.add(key(c)));
+      // Deep scan of the whole message.
+      for (const c of cardsIn(update)) {
+        if (!allowed.has(key(c))) {
+          throw new Error(`seed ${seed}: seat ${seat} received card ${key(c)} (${special}) in ${JSON.stringify(update)}`);
+        }
+      }
+      // Structural checks.
+      SEATS.forEach((t) => {
+        const visible = special !== 'iron' && (t === seat || (seesPartner && t === partnerOf(seat)));
+        if (!visible) expect(update.view.hands[t]).toBeNull();
+        for (const e of update.events) {
+          if (e.type === 'handStarted' && !visible) expect(e.hands[t]).toBeNull();
+        }
+      });
+      for (const a of update.view.legal) if ('seat' in a) expect(a.seat).toBe(seat);
+      expect(update.view.seat).toBe(seat);
+    }
+  };
+}
+
+/** Humans in `humans` act from their legal actions (sometimes folding); bots run on the fake clock until matchOver. */
+function playHumansUntilMatchOver(
+  runner: MatchRunner,
+  sched: FakeScheduler,
+  humans: Seat[],
+  rng: Rng,
+  afterStep: () => void,
+): void {
+  let guard = 0;
+  while (runner.phase !== 'matchOver') {
+    if (guard++ > 50000) throw new Error('match did not end');
+    let acted = false;
+    for (const s of humans) {
+      const v = runner.viewFor(s);
+      const fold = v.legal.find((a) => a.type === 'fold');
+      const action: Action | null = fold && rng() < 0.02 ? fold : chooseAction(v, rng);
+      if (action) {
+        expect(runner.submit(s, action)).toEqual({ ok: true });
+        acted = true;
+        break;
+      }
+    }
+    if (!acted) sched.advance(BOT_DELAY);
+    afterStep();
+  }
+}
 
 describe('MatchRunner: nenhuma carta alheia vaza', () => {
   it('partidas inteiras (humanos 0 e 2, bots 1 e 3): so cartas permitidas em cada emit', () => {
-    let elevenHands = 0;
-    let ironHands = 0;
-    let folds = 0;
-    let checkedUpdates = 0;
+    const stats: LeakStats = { updates: 0, elevenHands: 0, ironHands: 0, folds: 0 };
     for (const seed of [1, 2, 3, 4, 5, 6, 7, 8, 10]) {
-      const { runner, sched, emits, decks } = setup({ humans: [0, 2], seed });
-      // Per-seat knowledge from its own stream: public cards played in the current hand, and the hand's flags.
-      const played: Record<Seat, Set<string>> = { 0: new Set(), 1: new Set(), 2: new Set(), 3: new Set() };
-      const flags: Record<Seat, { special: Special; elevenTeam: Team | null }> = {
-        0: { special: 'none', elevenTeam: null },
-        1: { special: 'none', elevenTeam: null },
-        2: { special: 'none', elevenTeam: null },
-        3: { special: 'none', elevenTeam: null },
-      };
-      let checked = 0;
-      const check = () => {
-        for (; checked < emits.length; checked++) {
-          const { seat, update } = emits[checked]!;
-          checkedUpdates++;
-          // Ground truth comes from the shuffler, never from the messages: dealHand gives seat s deck[3s..3s+3), vira = deck[12].
-          const deck = decks[decks.length - 1]!;
-          const dealt = SEATS.map((s) => deck.slice(s * 3, s * 3 + 3));
-          for (const e of update.events) {
-            if (e.type === 'handStarted') {
-              played[seat].clear();
-              flags[seat] = { special: e.special, elevenTeam: e.elevenTeam };
-              if (seat === 0 && e.special === 'eleven') elevenHands++;
-              if (seat === 0 && e.special === 'iron') ironHands++;
-            }
-            if (e.type === 'cardPlayed') played[seat].add(key(e.card));
-            if (e.type === 'folded' && seat === 0) folds++;
-          }
-          const { special, elevenTeam } = flags[seat];
-          const seesPartner = special === 'eleven' && elevenTeam === teamOf(seat);
-          const allowed = new Set<string>([key(deck[12]!), ...played[seat]]);
-          if (special !== 'iron') dealt[seat]!.forEach((c) => allowed.add(key(c)));
-          if (seesPartner) dealt[partner(seat)]!.forEach((c) => allowed.add(key(c)));
-          // Deep scan of the whole message.
-          for (const c of cardsIn(update)) {
-            if (!allowed.has(key(c))) {
-              throw new Error(`seed ${seed}: seat ${seat} received card ${key(c)} (${special}) in ${JSON.stringify(update)}`);
-            }
-          }
-          // Structural checks.
-          SEATS.forEach((t) => {
-            const visible = special !== 'iron' && (t === seat || (seesPartner && t === partner(seat)));
-            if (!visible) expect(update.view.hands[t]).toBeNull();
-            for (const e of update.events) {
-              if (e.type === 'handStarted' && !visible) expect(e.hands[t]).toBeNull();
-            }
-          });
-          for (const a of update.view.legal) if ('seat' in a) expect(a.seat).toBe(seat);
-          expect(update.view.seat).toBe(seat);
-        }
-      };
+      const humans: Seat[] = [0, 2];
+      const { runner, sched, emits, decks } = setup({ humans, seed });
+      const check = createLeakChecker(seed, emits, decks, stats);
 
-      const humanRng = mulberry32(seed + 99);
       runner.start();
       check();
-      let guard = 0;
-      while (runner.phase !== 'matchOver') {
-        if (guard++ > 50000) throw new Error('match did not end');
-        let acted = false;
-        for (const s of [0, 2] as Seat[]) {
-          const v = runner.viewFor(s);
-          const fold = v.legal.find((a) => a.type === 'fold');
-          if (fold && humanRng() < 0.02) {
-            expect(runner.submit(s, fold)).toEqual({ ok: true });
-            acted = true;
-            break;
-          }
-          const a = chooseAction(v, humanRng);
-          if (a) {
-            expect(runner.submit(s, a)).toEqual({ ok: true });
-            acted = true;
-            break;
-          }
-        }
-        if (!acted) sched.advance(BOT_DELAY);
-        check();
-      }
+      playHumansUntilMatchOver(runner, sched, humans, mulberry32(seed + 99), check);
+
       // The shuffler (cryptographic in production) deals every hand, never the engine's seeded fallback.
       const started = allEvents(emits).filter((e) => e.type === 'handStarted').length;
       expect(decks.length).toBe(started);
       for (const s of SEATS) expect(allEvents(emits, s).some((e) => e.type === 'matchEnded')).toBe(true);
     }
-    expect(elevenHands).toBeGreaterThan(0);
-    expect(folds).toBeGreaterThan(0);
-    expect(checkedUpdates).toBeGreaterThan(1000);
-    expect(ironHands).toBeGreaterThan(0); // seed 10 reaches 11 x 11 (mão de ferro)
-    console.info(`leak test: ${checkedUpdates} updates, ${elevenHands} eleven hands, ${ironHands} iron hands, ${folds} folds`);
+    expect(stats.elevenHands).toBeGreaterThan(0);
+    expect(stats.folds).toBeGreaterThan(0);
+    expect(stats.updates).toBeGreaterThan(1000);
+    expect(stats.ironHands).toBeGreaterThan(0); // seed 10 reaches 11 x 11 (mão de ferro)
+    console.info(`leak test: ${stats.updates} updates, ${stats.elevenHands} eleven hands, ${stats.ironHands} iron hands, ${stats.folds} folds`);
   });
 });
 
@@ -457,7 +481,7 @@ describe('MatchRunner: restart, fim e stop', () => {
     const got: Seat[] = [];
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
     const runner = new MatchRunner({
-      shuffler: (d) => shuffle(d, mulberry32(3)),
+      shuffler: seededShuffler(3),
       scheduler: sched,
       botRng: mulberry32(4),
       botDelayMs: BOT_DELAY,
@@ -477,7 +501,7 @@ describe('MatchRunner: restart, fim e stop', () => {
   });
 });
 
-describe('MatchRunner: erro num passo automatico (fix wave)', () => {
+describe('MatchRunner: erro num passo automatico', () => {
   it('erro do bot e capturado: loga, para so este runner e avisa onError', () => {
     const errors: unknown[] = [];
     const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -502,7 +526,7 @@ describe('MatchRunner: erro num passo automatico (fix wave)', () => {
   });
 });
 
-describe('realScheduler (fix wave)', () => {
+describe('realScheduler', () => {
   it('erro dentro do timer e logado e nao derruba o processo', async () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     let after = false;

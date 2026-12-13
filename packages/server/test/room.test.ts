@@ -117,7 +117,7 @@ describe('Room.restart / markConnected / isIdle', () => {
   });
 });
 
-describe('normalizeName (fix wave)', () => {
+describe('normalizeName: caracteres de controle e corte por ponto de codigo', () => {
   it('remove caracteres de controle e quebras de linha', () => {
     expect(normalizeName('Ana\nMaria\t\u0000')).toBe('AnaMaria');
     expect(normalizeName('‮evil')).toBe('evil');
@@ -131,7 +131,7 @@ describe('normalizeName (fix wave)', () => {
   });
 });
 
-describe('criador = menor assento humano conectado (fix wave)', () => {
+describe('criador = menor assento humano conectado', () => {
   it('criador desconectado na partida passa o papel ao proximo humano conectado', () => {
     const { room, toks } = joined(3);
     room.begin(toks[0]!);

@@ -1,21 +1,45 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { io as ioClient, type Socket } from 'socket.io-client';
-import { chooseAction, mulberry32, shuffle, type Action, type Card, type GameEvent, type PlayerView, type Seat, type Shuffler } from '@truco/engine';
-import type { RoomStateMessage as RoomSnapshot } from '@truco/protocol';
-import { createGameServer } from '../src/net/createServer';
+import { chooseAction, partnerOf, SEAT_COUNT, teamOf, type Action, type PlayerView, type Seat, type Special, type Team } from '@truco/engine';
+import type { GameUpdate, RoomStateMessage } from '@truco/protocol';
+import { createGameServer, MAX_MESSAGE_BYTES } from '../src/net/createServer';
+import { MAX_CONNECTIONS_PER_IP, MAX_FAILED_ATTEMPTS_PER_MINUTE, MESSAGES_PER_SECOND } from '../src/net/gameServer';
+import {
+  FIELD_NAME,
+  fieldTooLong,
+  MATCH_ALREADY_STARTED,
+  MATCH_NOT_OVER,
+  ONLY_CREATOR_REMATCHES,
+  ONLY_CREATOR_STARTS,
+  ROOM_FULL,
+  ROOM_NOT_FOUND,
+  SERVER_FULL,
+  TOO_MANY_ATTEMPTS,
+  TOO_MANY_CONNECTIONS,
+  TOO_MANY_MESSAGES,
+} from '../src/messages';
+import { sequenceShuffler } from './helpers';
 
-type Update = { view: PlayerView; events: GameEvent[] };
 type AckResult = { ok: boolean; reason?: string; code?: string; token?: string; seat?: Seat };
 
 interface Client {
   socket: Socket;
-  updates: Update[];
-  states: RoomSnapshot[];
+  updates: GameUpdate[];
+  states: RoomStateMessage[];
   /** Every message received, serialized, to look for leaked tokens. */
   raw: string[];
   disconnected: boolean;
   emit(event: string, ...args: unknown[]): Promise<AckResult>;
 }
+
+const ACK_TIMEOUT_MS = 3000;
+/** Wait after a rate-limited action before retrying: just past the one-second message window. */
+const RATE_LIMIT_RETRY_MS = 1100;
+/** Matches with bots on a zero delay finish in well under this. */
+const MATCH_TIMEOUT_MS = 30_000;
+const FULL_MATCH_TEST_TIMEOUT_MS = 60_000;
+/** The name length named in the plan's review focus: far above the 100-character input limit. */
+const HUGE_NAME_LENGTH = 10_000;
 
 const servers: Array<{ close(): Promise<void> }> = [];
 const clients: Client[] = [];
@@ -24,11 +48,6 @@ afterEach(async () => {
   for (const c of clients.splice(0)) c.socket.disconnect();
   for (const s of servers.splice(0)) await s.close();
 });
-
-function testShuffler(seed = 11): Shuffler {
-  const rng = mulberry32(seed);
-  return (deck) => shuffle(deck, rng);
-}
 
 /** Real time plus an offset the test can move forward, so rate windows pass without waiting. */
 function testClock() {
@@ -43,7 +62,7 @@ function startServer(extra: Partial<Parameters<typeof createGameServer>[0]> = {}
     botDelayMs: 0,
     nextHandDelayMs: 0,
     partnerWaitMs: 0,
-    shuffler: testShuffler(),
+    shuffler: sequenceShuffler(11),
     ...extra,
   });
   servers.push(server);
@@ -63,13 +82,13 @@ async function connect(port: number, headers?: Record<string, string>): Promise<
     states: [],
     raw: [],
     disconnected: false,
-    emit: (event, ...args) => socket.timeout(3000).emitWithAck(event, ...args) as Promise<AckResult>,
+    emit: (event, ...args) => socket.timeout(ACK_TIMEOUT_MS).emitWithAck(event, ...args) as Promise<AckResult>,
   };
-  socket.on('update', (u: Update) => {
+  socket.on('update', (u: GameUpdate) => {
     c.updates.push(u);
     c.raw.push(JSON.stringify(u));
   });
-  socket.on('roomState', (s: RoomSnapshot) => {
+  socket.on('roomState', (s: RoomStateMessage) => {
     c.states.push(s);
     c.raw.push(JSON.stringify(s));
   });
@@ -125,92 +144,154 @@ function autoPlay(c: Client): void {
     c.emit('action', { action: a })
       .then((r) => {
         // Rate limited: try again with the latest view once the window has passed.
-        if (!r.ok && /muitas/i.test(r.reason ?? '')) setTimeout(() => act(lastView(c)!), 1100);
+        if (!r.ok && r.reason === TOO_MANY_MESSAGES) setTimeout(() => act(lastView(c)!), RATE_LIMIT_RETRY_MS);
       })
       .catch(() => undefined);
   };
-  c.socket.on('update', (u: Update) => act(u.view));
+  c.socket.on('update', (u: GameUpdate) => act(u.view));
+}
+
+/** Two humans (seats 0 and 1, both auto-playing) and two bots play one match to the end. */
+async function playMatchToTheEnd(port: number) {
+  const { clients: cs, acks, code } = await roomWith(port, 1);
+  const [a, b] = cs as [Client, Client];
+  autoPlay(a);
+  autoPlay(b);
+  expect((await a.emit('startMatch')).ok).toBe(true);
+  await waitFor(() => lastView(a)?.phase === 'matchOver' && lastView(b)?.phase === 'matchOver', MATCH_TIMEOUT_MS);
+  await waitFor(() => lastState(a)?.phase === 'finished' && lastState(b)?.phase === 'finished');
+  return { a, b, acks, code };
 }
 
 /** Cards `seat` may see of `target`: own, or the partner on an eleven hand for the eleven team. */
-function maySee(seat: Seat, target: number, special: string, elevenTeam: number | null): boolean {
+function maySee(seat: Seat, target: Seat, special: Special, elevenTeam: Team | null): boolean {
   if (special === 'iron') return false;
   if (target === seat) return true;
-  return special === 'eleven' && elevenTeam === seat % 2 && target === (seat + 2) % 4;
+  return special === 'eleven' && elevenTeam === teamOf(seat) && target === partnerOf(seat);
 }
 
-function assertNoLeak(seat: Seat, updates: Update[]): void {
-  let elevenTeam: number | null = null;
+function assertNoLeak(seat: Seat, updates: GameUpdate[]): void {
+  let elevenTeam: Team | null = null;
   for (const u of updates) {
     expect(u.view.seat).toBe(seat);
     for (const e of u.events) {
       if (e.type === 'handStarted') {
         elevenTeam = e.elevenTeam;
-        e.hands.forEach((h: Card[] | null, t: number) => {
-          if (!maySee(seat, t, e.special, e.elevenTeam)) expect(h).toBeNull();
+        e.hands.forEach((h, t) => {
+          if (!maySee(seat, t as Seat, e.special, e.elevenTeam)) expect(h).toBeNull();
         });
       }
     }
     u.view.hands.forEach((h, t) => {
-      if (!maySee(seat, t, u.view.special, elevenTeam)) expect(h).toBeNull();
+      if (!maySee(seat, t as Seat, u.view.special, elevenTeam)) expect(h).toBeNull();
     });
   }
 }
 
-describe('servidor socket.io', () => {
-  it('(i) GET /healthz devolve 200 ok', async () => {
+describe('servidor socket.io: http e sala', () => {
+  it('GET /healthz devolve 200 ok', async () => {
     const server = startServer();
     const res = await fetch(`http://localhost:${server.port}/healthz`);
     expect(res.status).toBe(200);
     expect(await res.text()).toBe('ok');
   });
 
-  it('(a) criar sala, 3 entram nos assentos 1, 2, 3; o 5o e recusado; sala inexistente da erro', async () => {
+  it('quem entra recebe os assentos em ordem; sala cheia e sala inexistente sao recusadas', async () => {
     const server = startServer();
-    const { code, acks, clients: cs } = await roomWith(server.port, 3);
+    const { code, acks, clients: cs } = await roomWith(server.port, SEAT_COUNT - 1);
     expect(code).toMatch(/^[BCDFGHJKLMNPQRSTVWXZ]{4}$/);
     expect(acks.map((a) => a.seat)).toEqual([0, 1, 2, 3]);
     expect(acks.every((a) => typeof a.token === 'string' && a.token.length >= 16)).toBe(true);
     const fifth = await connect(server.port);
-    const r = await fifth.emit('joinRoom', { code, name: 'Quinto' });
-    expect(r.ok).toBe(false);
-    expect(r.reason).toMatch(/cheia/);
-    const missing = await fifth.emit('joinRoom', { code: 'ZZZZ', name: 'X' });
-    expect(missing.ok).toBe(false);
-    expect(missing.reason).toMatch(/não encontrada/);
-    await waitFor(() => lastState(cs[0]!)?.seats.filter((s) => s.kind === 'human').length === 4);
+    expect(await fifth.emit('joinRoom', { code, name: 'Quinto' })).toEqual({ ok: false, reason: ROOM_FULL });
+    expect(await fifth.emit('joinRoom', { code: 'ZZZZ', name: 'X' })).toEqual({ ok: false, reason: ROOM_NOT_FOUND });
+    await waitFor(() => lastState(cs[0]!)?.seats.filter((s) => s.kind === 'human').length === SEAT_COUNT);
     expect(lastState(cs[0]!)!.seats.map((s) => s.name)).toEqual(['Ana', 'P1', 'P2', 'P3']);
-    // Nenhum roomState carrega tokens.
+  });
+
+  it('nenhum roomState carrega tokens', async () => {
+    const server = startServer();
+    const { acks, clients: cs } = await roomWith(server.port, SEAT_COUNT - 1);
+    await waitFor(() => lastState(cs[0]!)?.seats.filter((s) => s.kind === 'human').length === SEAT_COUNT);
     const tokens = acks.map((a) => a.token!);
     for (const c of cs) for (const msg of c.raw) for (const t of tokens) expect(msg).not.toContain(t);
   });
 
-  it('(b,c,h) 2 humanos + 2 bots jogam ate matchOver sem vazar cartas; revanche so pelo criador', async () => {
+  it('roomState traz yourSeat de cada socket, recalculado depois do deslocamento no lobby', async () => {
     const server = startServer();
-    const { clients: cs, acks } = await roomWith(server.port, 1);
+    const { clients: cs } = await roomWith(server.port, 2);
+    const [a, b, c] = cs as [Client, Client, Client];
+    await waitFor(() => lastState(c)?.yourSeat === 2 && lastState(b)?.yourSeat === 1 && lastState(a)?.yourSeat === 0);
+    a.socket.disconnect();
+    await waitFor(() => lastState(b)?.seats[2]?.kind === 'empty');
+    expect(lastState(b)!.yourSeat).toBe(0);
+    expect(lastState(b)!.creatorSeat).toBe(0);
+    expect(lastState(c)!.yourSeat).toBe(1);
+  });
+
+  it('criador sai no lobby: os assentos sobem e o novo criador e quem inicia', async () => {
+    const server = startServer();
+    const { clients: cs } = await roomWith(server.port, 2);
+    const [a, b, c] = cs as [Client, Client, Client];
+    a.socket.disconnect();
+    await waitFor(() => lastState(b)?.seats.filter((s) => s.kind === 'human').length === 2);
+    const s = lastState(b)!;
+    expect(s.creatorSeat).toBe(0);
+    expect(s.seats[0]!.name).toBe('P1');
+    expect(s.seats[1]!.name).toBe('P2');
+    expect(await c.emit('startMatch')).toEqual({ ok: false, reason: ONLY_CREATOR_STARTS });
+    expect((await b.emit('startMatch')).ok).toBe(true);
+  });
+
+  it('leaveRoom no lobby libera o assento e o socket pode criar outra sala', async () => {
+    const server = startServer();
+    const { clients: cs } = await roomWith(server.port, 1);
     const [a, b] = cs as [Client, Client];
-    autoPlay(a);
-    autoPlay(b);
-    expect((await b.emit('startMatch')).ok).toBe(false); // so o criador inicia
+    expect((await b.emit('leaveRoom')).ok).toBe(true);
+    await waitFor(() => lastState(a)?.seats[1]?.kind === 'empty');
+    expect((await b.emit('createRoom', { name: 'Nova' })).ok).toBe(true);
+  });
+
+  it('sala sem conexoes e apagada apos o ttl', async () => {
+    const server = startServer({ roomTtlMs: 30 });
+    const { code, clients: cs } = await roomWith(server.port, 0);
+    expect((await cs[0]!.emit('startMatch')).ok).toBe(true);
+    cs[0]!.socket.disconnect();
+    await sleep(250);
+    const c = await connect(server.port);
+    expect(await c.emit('joinRoom', { code, name: 'Tarde' })).toEqual({ ok: false, reason: ROOM_NOT_FOUND });
+  });
+});
+
+describe('servidor socket.io: partida', () => {
+  it('so o criador inicia; vagas viram bots; ninguem entra depois do inicio', async () => {
+    const server = startServer();
+    const { clients: cs } = await roomWith(server.port, 1);
+    const [a, b] = cs as [Client, Client];
+    expect(await b.emit('startMatch')).toEqual({ ok: false, reason: ONLY_CREATOR_STARTS });
     expect((await a.emit('startMatch')).ok).toBe(true);
     await waitFor(() => lastState(a)?.phase === 'playing');
     expect(lastState(a)!.seats.map((s) => s.kind)).toEqual(['human', 'human', 'bot', 'bot']);
     const late = await (await connect(server.port)).emit('joinRoom', { code: lastState(a)!.code, name: 'Tarde' });
-    expect(late.ok).toBe(false);
-    expect(late.reason).toMatch(/começou/);
-    expect((await a.emit('rematch')).ok).toBe(false); // ainda nao terminou
-    await waitFor(() => lastView(a)?.phase === 'matchOver' && lastView(b)?.phase === 'matchOver', 30000);
-    await waitFor(() => lastState(a)?.phase === 'finished');
-    expect(lastView(a)!.winner).not.toBeNull();
+    expect(late).toEqual({ ok: false, reason: MATCH_ALREADY_STARTED });
+    expect(await a.emit('rematch')).toEqual({ ok: false, reason: MATCH_NOT_OVER });
+  });
 
+  it('2 humanos + 2 bots jogam ate matchOver sem nenhuma carta alheia nem token alheio', async () => {
+    const server = startServer();
+    const { a, b, acks } = await playMatchToTheEnd(server.port);
+    expect(lastView(a)!.winner).not.toBeNull();
     assertNoLeak(0, a.updates);
     assertNoLeak(1, b.updates);
     const tokens = acks.map((x) => x.token!);
     for (const msg of a.raw) expect(msg).not.toContain(tokens[1]);
     for (const msg of b.raw) expect(msg).not.toContain(tokens[0]);
+  }, FULL_MATCH_TEST_TIMEOUT_MS);
 
-    const notCreator = await b.emit('rematch');
-    expect(notCreator.ok).toBe(false);
+  it('revanche: recusada para quem nao e criador; o criador recomeca com placar 0x0', async () => {
+    const server = startServer();
+    const { a, b } = await playMatchToTheEnd(server.port);
+    expect(await b.emit('rematch')).toEqual({ ok: false, reason: ONLY_CREATOR_REMATCHES });
     expect(lastState(a)!.phase).toBe('finished');
     const before = a.updates.length;
     expect((await a.emit('rematch')).ok).toBe(true);
@@ -218,9 +299,59 @@ describe('servidor socket.io', () => {
     const first = a.updates[before]!;
     expect(first.view.scores).toEqual([0, 0]);
     expect(first.events[0]?.type).toBe('handStarted');
-  }, 60000);
+  }, FULL_MATCH_TEST_TIMEOUT_MS);
 
-  it('(d) rejoin com token certo devolve a visao do assento; token errado e codigo inexistente falham', async () => {
+  it('fim de partida com o criador desconectado: o proximo humano conectado pede revanche', async () => {
+    const server = startServer();
+    const { a, b } = await playMatchToTheEnd(server.port);
+    a.socket.disconnect();
+    await waitFor(() => lastState(b)?.seats[0]?.connected === false);
+    expect(lastState(b)!.creatorSeat).toBe(1);
+    expect((await b.emit('rematch')).ok).toBe(true);
+    await waitFor(() => lastState(b)?.phase === 'playing');
+  }, FULL_MATCH_TEST_TIMEOUT_MS);
+
+  it('erro num passo de bot para so aquela sala; o processo e as outras salas seguem', async () => {
+    let first = true;
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const server = startServer({
+        chooseBotAction: (v, rng) => {
+          if (first) {
+            first = false;
+            throw new Error('bot quebrado');
+          }
+          return chooseAction(v, rng);
+        },
+      });
+      // Room 1: the creator plays alone; the first bot move throws.
+      const one = await connect(server.port);
+      expect((await one.emit('createRoom', { name: 'Um' })).ok).toBe(true);
+      expect((await one.emit('startMatch')).ok).toBe(true);
+      // Make sure a bot has to act: if seat 0 is to play, play once.
+      await waitFor(() => one.updates.length > 0);
+      const v = lastView(one)!;
+      const p = v.legal.find((x) => x.type === 'play' || x.type === 'playBlind');
+      if (p && v.turn === 0) await one.emit('action', { action: p });
+      await waitFor(() => lastState(one)?.phase === 'finished');
+      expect(first).toBe(false);
+
+      // Room 2 works: two humans and two bots play to the end.
+      await playMatchToTheEnd(server.port);
+
+      // Room 1 can start over with a fresh match.
+      const before = one.updates.length;
+      expect((await one.emit('rematch')).ok).toBe(true);
+      await waitFor(() => one.updates.length > before);
+      expect(one.updates[before]!.view.scores).toEqual([0, 0]);
+    } finally {
+      spy.mockRestore();
+    }
+  }, FULL_MATCH_TEST_TIMEOUT_MS);
+});
+
+describe('servidor socket.io: reconexao', () => {
+  it('rejoin com o token certo devolve a visao do assento, sem eventos; token errado e codigo inexistente falham', async () => {
     const server = startServer();
     const { code, clients: cs, acks } = await roomWith(server.port, 1);
     const [a, b] = cs as [Client, Client];
@@ -230,27 +361,23 @@ describe('servidor socket.io', () => {
     await waitFor(() => lastState(a)?.seats[1]?.connected === false);
 
     const back = await connect(server.port);
-    const bad = await back.emit('rejoin', { code, token: 'nao-e-o-token' });
-    expect(bad.ok).toBe(false);
-    const noRoom = await back.emit('rejoin', { code: 'ZZZZ', token: acks[1]!.token });
-    expect(noRoom.ok).toBe(false);
-    const ok = await back.emit('rejoin', { code, token: acks[1]!.token });
-    expect(ok).toEqual({ ok: true, seat: 1 });
+    expect((await back.emit('rejoin', { code, token: 'nao-e-o-token' })).ok).toBe(false);
+    expect((await back.emit('rejoin', { code: 'ZZZZ', token: acks[1]!.token })).ok).toBe(false);
+    expect(await back.emit('rejoin', { code, token: acks[1]!.token })).toEqual({ ok: true, seat: 1 });
     await waitFor(() => back.updates.length > 0);
     expect(back.updates[0]!.view.seat).toBe(1);
     expect(back.updates[0]!.events).toEqual([]);
     await waitFor(() => lastState(a)?.seats[1]?.connected === true);
-    // O token nao e reenviado a ninguem.
+    // The token is never sent to anyone again.
     for (const msg of [...a.raw, ...back.raw]) expect(msg).not.toContain(acks[1]!.token);
   });
 
-  it('(e) duas conexoes com o mesmo token: a antiga cai e so a nova recebe update', async () => {
+  it('duas conexoes com o mesmo token: a antiga cai e so a nova recebe update', async () => {
     const server = startServer();
     const { code, clients: cs, acks } = await roomWith(server.port, 0);
     const old = cs[0]!;
     const fresh = await connect(server.port);
-    const r = await fresh.emit('rejoin', { code, token: acks[0]!.token });
-    expect(r).toEqual({ ok: true, seat: 0 });
+    expect(await fresh.emit('rejoin', { code, token: acks[0]!.token })).toEqual({ ok: true, seat: 0 });
     await waitFor(() => old.disconnected);
     await sleep(30);
     await waitFor(() => lastState(fresh)?.seats[0]?.connected === true);
@@ -260,8 +387,10 @@ describe('servidor socket.io', () => {
     expect(fresh.updates[0]!.view.seat).toBe(0);
     expect(old.updates).toHaveLength(0);
   });
+});
 
-  it('(f) acao malformada, de outro assento ou nextHand recebe ack de erro e o servidor segue', async () => {
+describe('servidor socket.io: entrada invalida', () => {
+  it('acao malformada, de outro assento ou nextHand recebe ack de erro', async () => {
     const server = startServer();
     const { clients: cs } = await roomWith(server.port, 1);
     const [a, b] = cs as [Client, Client];
@@ -276,131 +405,85 @@ describe('servidor socket.io', () => {
       expect(r.ok).toBe(false);
       expect(typeof r.reason).toBe('string');
     }
-    const r = await a.emit('action', { action: { type: 'nextHand' } });
-    expect(r.ok).toBe(false);
-    // Payloads ruins nos outros eventos tambem nao derrubam.
+    expect((await a.emit('action', { action: { type: 'nextHand' } })).ok).toBe(false);
+  });
+
+  it('payload ruim em createRoom/joinRoom/rejoin ou sem ack nao derruba o servidor', async () => {
+    const server = startServer();
+    const outside = await connect(server.port);
     for (const ev of ['createRoom', 'joinRoom', 'rejoin']) {
       for (const p of ['x', null, 7, { name: 5 }, { code: 1, name: [], token: {} }]) {
         expect((await outside.emit(ev, p)).ok).toBe(false);
       }
     }
-    // Sem callback de ack: nada quebra.
     outside.socket.emit('createRoom', { name: 'semAck' });
     outside.socket.emit('action', 'lixo');
     const still = await connect(server.port);
     expect((await still.emit('createRoom', { name: 'Ok' })).ok).toBe(true);
   });
 
-  it('(g) criador sai no lobby e o roomState mostra o novo criador', async () => {
-    const server = startServer();
-    const { clients: cs } = await roomWith(server.port, 2);
-    const [a, b, c] = cs as [Client, Client, Client];
-    a.socket.disconnect();
-    await waitFor(() => lastState(b)?.seats.filter((s) => s.kind === 'human').length === 2);
-    const s = lastState(b)!;
-    expect(s.creatorSeat).toBe(0);
-    expect(s.seats[0]!.name).toBe('P1');
-    expect(s.seats[1]!.name).toBe('P2');
-    expect((await c.emit('startMatch')).ok).toBe(false);
-    expect((await b.emit('startMatch')).ok).toBe(true);
-  });
-
-  it('(j) nome de 10 000 caracteres e recusado e o servidor segue de pe', async () => {
+  it('nome gigante e recusado e o mesmo socket segue funcionando', async () => {
     const server = startServer();
     const c = await connect(server.port);
-    const r = await c.emit('createRoom', { name: 'a'.repeat(10000) });
-    expect(r.ok).toBe(false);
-    expect(r.reason).toMatch(/nome/i);
+    const r = await c.emit('createRoom', { name: 'a'.repeat(HUGE_NAME_LENGTH) });
+    expect(r).toEqual({ ok: false, reason: fieldTooLong(FIELD_NAME) });
     expect((await c.emit('createRoom', { name: 'Curto' })).ok).toBe(true);
   });
 
-  it('mensagem acima do limite derruba so aquele socket', async () => {
+  it('mensagem acima do limite de bytes derruba so aquele socket', async () => {
     const server = startServer();
     const big = await connect(server.port);
-    big.socket.emit('createRoom', { name: 'a'.repeat(50000) });
+    big.socket.emit('createRoom', { name: 'a'.repeat(MAX_MESSAGE_BYTES * 5) });
     await waitFor(() => big.disconnected);
     const other = await connect(server.port);
     expect((await other.emit('createRoom', { name: 'Ok' })).ok).toBe(true);
   });
+});
 
-  it('limite de 40 acoes por segundo por socket', async () => {
+describe('servidor socket.io: limites', () => {
+  it('rajada de acoes passa do limite por segundo; o limite vale para todos os eventos e volta depois da janela', async () => {
     const clock = testClock();
     const server = startServer({ now: clock.now });
     const { clients: cs } = await roomWith(server.port, 0);
     const a = cs[0]!;
-    const results = await Promise.all(
-      Array.from({ length: 60 }, () => a.emit('action', { action: { type: 'nextHand' } })),
-    );
+    const flood = MESSAGES_PER_SECOND + 20;
+    // createRoom (in roomWith) already used one slot of this second.
+    const overBudget = flood - (MESSAGES_PER_SECOND - 1);
+    const results = await Promise.all(Array.from({ length: flood }, () => a.emit('action', { action: { type: 'nextHand' } })));
     expect(results.every((r) => !r.ok)).toBe(true);
-    const limited = results.filter((r) => /muitas/i.test(r.reason ?? ''));
-    expect(limited.length).toBeGreaterThanOrEqual(15);
-    expect(limited.length).toBeLessThanOrEqual(21); // createRoom already used one of the 40 slots
-    // The limit covers every event of the socket; once the second has passed it answers again.
-    expect((await a.emit('startMatch')).reason).toMatch(/muitas/i);
+    const limited = results.filter((r) => r.reason === TOO_MANY_MESSAGES);
+    expect(limited.length).toBeLessThanOrEqual(overBudget);
+    expect(limited.length).toBeGreaterThanOrEqual(overBudget - 6); // slack in case the burst straddles a second
+    expect((await a.emit('startMatch')).reason).toBe(TOO_MANY_MESSAGES);
     clock.advance(1001);
     expect((await a.emit('startMatch')).ok).toBe(true);
   });
 
-  it('sala sem conexoes e apagada apos o ttl', async () => {
-    const server = startServer({ roomTtlMs: 30 });
-    const { code, clients: cs } = await roomWith(server.port, 0);
-    expect((await cs[0]!.emit('startMatch')).ok).toBe(true);
-    cs[0]!.socket.disconnect();
-    await sleep(250);
+  it('o limite por socket vale tambem para eventos de sala', async () => {
+    const server = startServer();
     const c = await connect(server.port);
-    const r = await c.emit('joinRoom', { code, name: 'Tarde' });
-    expect(r.ok).toBe(false);
-    expect(r.reason).toMatch(/não encontrada/);
+    const flood = MESSAGES_PER_SECOND + 20;
+    const results = await Promise.all(Array.from({ length: flood }, () => c.emit('joinRoom', 'lixo')));
+    expect(results.filter((r) => r.reason === TOO_MANY_MESSAGES).length).toBeGreaterThanOrEqual(flood - MESSAGES_PER_SECOND - 5);
+    const creates = await Promise.all(Array.from({ length: 5 }, () => c.emit('createRoom', { name: 'x' })));
+    expect(creates.every((r) => !r.ok)).toBe(true);
   });
 
-  it('leaveRoom no lobby libera o assento', async () => {
-    const server = startServer();
-    const { clients: cs } = await roomWith(server.port, 1);
-    const [a, b] = cs as [Client, Client];
-    expect((await b.emit('leaveRoom')).ok).toBe(true);
-    await waitFor(() => lastState(a)?.seats[1]?.kind === 'empty');
-    expect((await b.emit('createRoom', { name: 'Nova' })).ok).toBe(true);
-  });
-
-  it('(I2) roomState traz yourSeat por socket; depois do deslocamento no lobby', async () => {
-    const server = startServer();
-    const { clients: cs } = await roomWith(server.port, 2);
-    const [a, b, c] = cs as [Client, Client, Client];
-    await waitFor(() => lastState(c)?.yourSeat === 2 && lastState(b)?.yourSeat === 1 && lastState(a)?.yourSeat === 0);
-    a.socket.disconnect();
-    await waitFor(() => lastState(b)?.seats[2]?.kind === 'empty');
-    expect(lastState(b)!.yourSeat).toBe(0);
-    expect(lastState(b)!.creatorSeat).toBe(0);
-    expect(lastState(c)!.yourSeat).toBe(1);
-  });
-
-  it('(I3) fim de partida, criador cai: o proximo humano conectado pede revanche', async () => {
-    const server = startServer();
-    const { clients: cs } = await roomWith(server.port, 1);
-    const [a, b] = cs as [Client, Client];
-    autoPlay(a);
-    autoPlay(b);
-    expect((await a.emit('startMatch')).ok).toBe(true);
-    await waitFor(() => lastState(b)?.phase === 'finished', 30000);
-    a.socket.disconnect();
-    await waitFor(() => lastState(b)?.seats[0]?.connected === false);
-    expect(lastState(b)!.creatorSeat).toBe(1);
-    expect((await b.emit('rematch')).ok).toBe(true);
-    await waitFor(() => lastState(b)?.phase === 'playing');
-  }, 60000);
-
-  it('(C1) servidor cheio: limite de salas vira ack de erro; sala de lobby sem humanos some na hora', async () => {
+  it('limite de salas vira ack de servidor cheio', async () => {
     const server = startServer({ maxRooms: 2 });
-    const a = await connect(server.port);
-    const b = await connect(server.port);
-    const c = await connect(server.port);
+    const [a, b, c] = [await connect(server.port), await connect(server.port), await connect(server.port)];
+    expect((await a.emit('createRoom', { name: 'A' })).ok).toBe(true);
+    expect((await b.emit('createRoom', { name: 'B' })).ok).toBe(true);
+    expect(await c.emit('createRoom', { name: 'C' })).toEqual({ ok: false, reason: SERVER_FULL });
+  });
+
+  it('sala de lobby sem humanos some na hora e libera a vaga', async () => {
+    const server = startServer({ maxRooms: 2 });
+    const [a, b, c] = [await connect(server.port), await connect(server.port), await connect(server.port)];
     const ra = await a.emit('createRoom', { name: 'A' });
     expect((await b.emit('createRoom', { name: 'B' })).ok).toBe(true);
-    const full = await c.emit('createRoom', { name: 'C' });
-    expect(full.ok).toBe(false);
-    expect(full.reason).toMatch(/servidor cheio/i);
     expect((await a.emit('leaveRoom')).ok).toBe(true);
-    expect((await c.emit('joinRoom', { code: ra.code, name: 'C' })).reason).toMatch(/não encontrada/);
+    expect(await c.emit('joinRoom', { code: ra.code, name: 'C' })).toEqual({ ok: false, reason: ROOM_NOT_FOUND });
     expect((await c.emit('createRoom', { name: 'C' })).ok).toBe(true);
     // Disconnecting the last human of a lobby frees the room as well.
     b.socket.disconnect();
@@ -408,92 +491,43 @@ describe('servidor socket.io', () => {
     expect((await a.emit('createRoom', { name: 'A2' })).ok).toBe(true);
   });
 
-  it('(C1) o limite por socket vale para todos os eventos', async () => {
-    const server = startServer();
-    const c = await connect(server.port);
-    const results = await Promise.all(Array.from({ length: 60 }, () => c.emit('joinRoom', 'lixo')));
-    expect(results.filter((r) => /muitas mensagens/i.test(r.reason ?? '')).length).toBeGreaterThanOrEqual(15);
-    const creates = await Promise.all(Array.from({ length: 5 }, () => c.emit('createRoom', { name: 'x' })));
-    expect(creates.every((r) => !r.ok)).toBe(true);
-  });
-
-  it('(C1) no maximo 20 conexoes simultaneas por IP', async () => {
+  it('conexoes simultaneas por IP tem teto; ao sair uma, outra entra', async () => {
     const server = startServer();
     const many: Client[] = [];
-    for (let i = 0; i < 20; i++) many.push(await connect(server.port));
-    await expect(connect(server.port)).rejects.toThrow(/conexões/);
+    for (let i = 0; i < MAX_CONNECTIONS_PER_IP; i++) many.push(await connect(server.port));
+    await expect(connect(server.port)).rejects.toThrow(TOO_MANY_CONNECTIONS);
     many[0]!.socket.disconnect();
     await sleep(30);
     const again = await connect(server.port);
     expect((await again.emit('createRoom', { name: 'ok' })).ok).toBe(true);
   });
 
-  it('(C1) trustProxy: primeiro IP do x-forwarded-for conta como o endereco; sem trustProxy o cabecalho e ignorado', async () => {
+  it('com trustProxy, o primeiro IP do x-forwarded-for e o endereco do cliente', async () => {
     const trusted = startServer({ trustProxy: true });
-    for (let i = 0; i < 20; i++) await connect(trusted.port, { 'x-forwarded-for': '203.0.113.7, 10.0.0.1' });
-    await expect(connect(trusted.port, { 'x-forwarded-for': '203.0.113.7' })).rejects.toThrow(/conexões/);
+    for (let i = 0; i < MAX_CONNECTIONS_PER_IP; i++) await connect(trusted.port, { 'x-forwarded-for': '203.0.113.7, 10.0.0.1' });
+    await expect(connect(trusted.port, { 'x-forwarded-for': '203.0.113.7' })).rejects.toThrow(TOO_MANY_CONNECTIONS);
     const other = await connect(trusted.port, { 'x-forwarded-for': '198.51.100.2' });
     expect(other.socket.connected).toBe(true);
-
-    const plain = startServer({ trustProxy: false });
-    for (let i = 0; i < 20; i++) await connect(plain.port, { 'x-forwarded-for': `198.51.100.${i}` });
-    await expect(connect(plain.port, { 'x-forwarded-for': '192.0.2.99' })).rejects.toThrow(/conexões/);
   });
 
-  it('(C1) mais de 30 tentativas falhas de joinRoom/rejoin por minuto por IP sao recusadas', async () => {
+  it('sem trustProxy, o x-forwarded-for e ignorado', async () => {
+    const plain = startServer({ trustProxy: false });
+    for (let i = 0; i < MAX_CONNECTIONS_PER_IP; i++) await connect(plain.port, { 'x-forwarded-for': `198.51.100.${i}` });
+    await expect(connect(plain.port, { 'x-forwarded-for': '192.0.2.99' })).rejects.toThrow(TOO_MANY_CONNECTIONS);
+  });
+
+  it('tentativas falhas de joinRoom/rejoin por IP tem teto por minuto', async () => {
     const clock = testClock();
     const server = startServer({ now: clock.now });
     const { code } = await roomWith(server.port, 0);
     const c = await connect(server.port);
     const d = await connect(server.port);
-    for (let i = 0; i < 15; i++) expect((await c.emit('joinRoom', { code: 'ZZZZ', name: 'x' })).ok).toBe(false);
-    for (let i = 0; i < 15; i++) expect((await d.emit('rejoin', { code, token: 'errado' })).ok).toBe(false);
-    const blocked = await c.emit('joinRoom', { code, name: 'certo' });
-    expect(blocked).toEqual({ ok: false, reason: 'muitas tentativas, aguarde um minuto' });
-    expect((await d.emit('rejoin', { code, token: 'x' })).reason).toBe('muitas tentativas, aguarde um minuto');
+    const half = MAX_FAILED_ATTEMPTS_PER_MINUTE / 2;
+    for (let i = 0; i < half; i++) expect((await c.emit('joinRoom', { code: 'ZZZZ', name: 'x' })).ok).toBe(false);
+    for (let i = 0; i < half; i++) expect((await d.emit('rejoin', { code, token: 'errado' })).ok).toBe(false);
+    expect(await c.emit('joinRoom', { code, name: 'certo' })).toEqual({ ok: false, reason: TOO_MANY_ATTEMPTS });
+    expect((await d.emit('rejoin', { code, token: 'x' })).reason).toBe(TOO_MANY_ATTEMPTS);
     clock.advance(61_000);
     expect((await c.emit('joinRoom', { code, name: 'certo' })).ok).toBe(true);
   });
-
-  it('(I4) erro num passo de bot para so aquela sala; o processo e as outras salas seguem', async () => {
-    let first = true;
-    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    try {
-      const server = startServer({
-        chooseBotAction: (v, rng) => {
-          if (first) {
-            first = false;
-            throw new Error('bot quebrado');
-          }
-          return chooseAction(v, rng);
-        },
-      });
-      // Room 1: creator alone sits out its turns; the first bot move throws.
-      const one = await connect(server.port);
-      expect((await one.emit('createRoom', { name: 'Um' })).ok).toBe(true);
-      expect((await one.emit('startMatch')).ok).toBe(true);
-      // Make sure a bot has to act: if seat 0 is to play, play once.
-      await waitFor(() => one.updates.length > 0);
-      const v = lastView(one)!;
-      const p = v.legal.find((x) => x.type === 'play' || x.type === 'playBlind');
-      if (p && v.turn === 0) await one.emit('action', { action: p });
-      await waitFor(() => lastState(one)?.phase === 'finished');
-      expect(first).toBe(false);
-
-      // Room 2 works: two humans and two bots play to the end.
-      const { clients: cs } = await roomWith(server.port, 1);
-      autoPlay(cs[0]!);
-      autoPlay(cs[1]!);
-      expect((await cs[0]!.emit('startMatch')).ok).toBe(true);
-      await waitFor(() => lastState(cs[0]!)?.phase === 'finished', 30000);
-
-      // Room 1 can start over with a fresh match.
-      const before = one.updates.length;
-      expect((await one.emit('rematch')).ok).toBe(true);
-      await waitFor(() => one.updates.length > before);
-      expect(one.updates[before]!.view.scores).toEqual([0, 0]);
-    } finally {
-      spy.mockRestore();
-    }
-  }, 60000);
 });
