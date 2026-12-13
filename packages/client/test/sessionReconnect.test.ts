@@ -182,7 +182,7 @@ describe('NetworkSession reconnection', () => {
     const session = new NetworkSession({ socketFactory: () => socket });
     await session.connect();
     saveSession({ code: 'BCDF', token: 'tok', name: 'Ana' });
-    const r = session.recoverSeat('BCDF', 'tok', 'Ana', true);
+    const r = session.recoverSeat('BCDF', 'tok', 'Ana', { rejoinLobbyByName: true });
     socket.lastAck('rejoin')({ ok: false, reason: 'Sessão inválida.', code: 'INVALID_SESSION' });
     await vi.waitFor(() => expect(socket.emitted.some((e) => e.event === 'joinRoom')).toBe(true));
     socket.lastAck('joinRoom')({ ok: false, reason: 'A partida já começou.', code: 'MATCH_ALREADY_STARTED' });
@@ -195,7 +195,7 @@ describe('NetworkSession reconnection', () => {
     const session = new NetworkSession({ socketFactory: () => socket });
     await session.connect();
     saveSession({ code: 'BCDF', token: 'tok', name: 'Ana' });
-    const r = session.recoverSeat('BCDF', 'tok', 'Ana', true);
+    const r = session.recoverSeat('BCDF', 'tok', 'Ana', { rejoinLobbyByName: true });
     socket.lastAck('rejoin')({ ok: false, reason: 'muitas tentativas', code: 'TOO_MANY_ATTEMPTS' });
     expect(await r).toEqual({ ok: false, reason: 'muitas tentativas', dead: false });
     expect(socket.emitted.some((e) => e.event === 'joinRoom')).toBe(false);

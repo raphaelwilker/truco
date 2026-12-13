@@ -163,17 +163,17 @@ export class NetworkSession implements TransportLink {
   }
 
   /**
-   * Gets the seat back with the stored token. A lobby seat is freed by a drop, so when `tryJoin` and the server
+   * Gets the seat back with the stored token. A lobby seat is freed by a drop, so with `rejoinLobbyByName` when the server
    * says the session is invalid, enters the room again with the same name. The stored session is cleared only
    * when the server says the token is dead (INVALID_SESSION, ROOM_GONE); any other failure keeps it.
    */
-  async recoverSeat(rawCode: string, token: string, name: string, tryJoin: boolean): Promise<Recovery> {
+  async recoverSeat(rawCode: string, token: string, name: string, opts: { rejoinLobbyByName: boolean }): Promise<Recovery> {
     const code = normalizeRoomCode(rawCode);
     const a = await this.rejoin(code, token, name);
     if (a.ok) return { ok: true };
     const dead = DEAD_SEAT.has(a.code);
     if (dead) forgetStoredToken(token);
-    if (a.code === 'INVALID_SESSION' && tryJoin) {
+    if (a.code === 'INVALID_SESSION' && opts.rejoinLobbyByName) {
       const j = await this.joinRoom(code, name);
       if (j.ok) return { ok: true };
       if (isConnectionFailure(j.reason)) return { ok: false, reason: j.reason, dead };
@@ -291,8 +291,8 @@ export class NetworkSession implements TransportLink {
   private onConnected(): void {
     const room = this.membership;
     if (!room || this._status.kind !== 'reconnecting') return;
-    const wasLobby = this.lastRoom?.phase === 'lobby';
-    void this.recoverSeat(room.code, room.token, room.name, wasLobby).then((r) => {
+    const rejoinLobbyByName = this.lastRoom?.phase === 'lobby';
+    void this.recoverSeat(room.code, room.token, room.name, { rejoinLobbyByName }).then((r) => {
       if (!this.membership) return; // left or lost meanwhile
       // Fell again before the answer: the next reconnection tries again (the give-up timer still runs).
       const droppedBeforeAnswer = !r.ok && (r.reason === LOST_CONNECTION || r.reason === NOT_CONNECTED);
