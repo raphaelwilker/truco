@@ -1,17 +1,20 @@
+import type { Ack } from '@truco/protocol';
+import { SERVER_FULL } from '../messages';
 import { Room } from './Room';
 
 export interface RoomRegistryDeps {
   randomCode: () => string;
   now: () => number;
   ttlMs: number;
-  /** Most rooms held at once (default 500). */
+  /** Most rooms held at once; DEFAULT_MAX_ROOMS when omitted. */
   maxRooms?: number;
 }
 
 export const DEFAULT_MAX_ROOMS = 500;
 /** Random codes tried before giving up, so a crowded code space can never spin forever. */
 const MAX_CODE_ATTEMPTS = 50;
-const FULL = 'Servidor cheio. Tente de novo em alguns minutos.';
+
+const normalizeCode = (code: string): string => String(code).toUpperCase();
 
 export class RoomRegistry {
   private rooms = new Map<string, Room>();
@@ -22,24 +25,24 @@ export class RoomRegistry {
     return this.rooms.size;
   }
 
-  create(): Room | { error: string } {
-    if (this.rooms.size >= (this.deps.maxRooms ?? DEFAULT_MAX_ROOMS)) return { error: FULL };
+  create(): Ack<{ room: Room }> {
+    if (this.rooms.size >= (this.deps.maxRooms ?? DEFAULT_MAX_ROOMS)) return { ok: false, reason: SERVER_FULL };
     for (let i = 0; i < MAX_CODE_ATTEMPTS; i++) {
       const code = this.deps.randomCode();
       if (this.rooms.has(code)) continue;
       const room = new Room(code, this.deps.now);
       this.rooms.set(code, room);
-      return room;
+      return { ok: true, room };
     }
-    return { error: FULL };
+    return { ok: false, reason: SERVER_FULL };
   }
 
   get(code: string): Room | undefined {
-    return this.rooms.get(String(code).toUpperCase());
+    return this.rooms.get(normalizeCode(code));
   }
 
   delete(code: string): void {
-    this.rooms.delete(String(code).toUpperCase());
+    this.rooms.delete(normalizeCode(code));
   }
 
   sweep(): string[] {

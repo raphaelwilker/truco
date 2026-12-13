@@ -1,5 +1,13 @@
-import type { Seat } from '@truco/engine';
-import type { RoomSnapshot } from '@truco/protocol';
+import { SEAT_COUNT, SEATS, type Seat } from '@truco/engine';
+import type { Ack, RoomSnapshot } from '@truco/protocol';
+import {
+  DEFAULT_PLAYER_NAME,
+  MATCH_ALREADY_STARTED,
+  MATCH_NOT_OVER,
+  ONLY_CREATOR_REMATCHES,
+  ONLY_CREATOR_STARTS,
+  ROOM_FULL,
+} from '../messages';
 
 interface Slot {
   name: string;
@@ -8,7 +16,6 @@ interface Slot {
   connected: boolean;
 }
 
-const SEATS: Seat[] = [0, 1, 2, 3];
 const MAX_NAME = 12;
 
 /** Control characters, line/paragraph separators and bidi overrides/isolates (text-direction spoofing). */
@@ -18,24 +25,30 @@ export function normalizeName(raw: string): string {
   const clean = String(raw ?? '').replace(UNSAFE_CHARS, '').trim();
   // Array.from counts code points, so a surrogate pair (emoji) is never split by the cut.
   const name = Array.from(clean).slice(0, MAX_NAME).join('').trim();
-  return name === '' ? 'Jogador' : name;
+  return name === '' ? DEFAULT_PLAYER_NAME : name;
 }
 
+const botName = (index: number): string => `Bot ${index + 1}`;
+
 export class Room {
-  phase: RoomSnapshot['phase'] = 'lobby';
-  private slots: (Slot | null)[] = [null, null, null, null];
+  private _phase: RoomSnapshot['phase'] = 'lobby';
+  private slots: (Slot | null)[] = SEATS.map(() => null);
   private idleSince: number;
 
   constructor(readonly code: string, private now: () => number = Date.now) {
     this.idleSince = now();
   }
 
-  /** Instante em que a sala ficou sem humano conectado (ou null se tem alguém). */
+  get phase(): RoomSnapshot['phase'] {
+    return this._phase;
+  }
+
+  /** When the room was left without a connected human (or null while someone is connected). */
   idleSinceMs(): number | null {
     return this.isIdle() ? this.idleSince : null;
   }
 
-  private touch(wasIdle: boolean): void {
+  private markIdleStartIfNowIdle(wasIdle: boolean): void {
     if (!wasIdle && this.isIdle()) this.idleSince = this.now();
   }
 
@@ -62,7 +75,7 @@ export class Room {
   snapshot(): RoomSnapshot {
     return {
       code: this.code,
-      phase: this.phase,
+      phase: this._phase,
       creatorSeat: this.creatorSeat(),
       seats: SEATS.map((seat) => {
         const s = this.slots[seat];
@@ -72,25 +85,23 @@ export class Room {
     };
   }
 
-  join(name: string, newToken: () => string): { seat: Seat; token: string } | { error: string } {
-    if (this.phase !== 'lobby') return { error: 'A partida já começou.' };
+  join(name: string, newToken: () => string): Ack<{ seat: Seat; token: string }> {
+    if (this._phase !== 'lobby') return { ok: false, reason: MATCH_ALREADY_STARTED };
     const i = this.slots.findIndex((s) => s === null);
-    if (i === -1) return { error: 'A sala está cheia.' };
-    const wasIdle = this.isIdle();
+    if (i === -1) return { ok: false, reason: ROOM_FULL };
     const token = newToken();
     this.slots[i] = { name: normalizeName(name), token, kind: 'human', connected: true };
-    if (wasIdle) this.idleSince = this.now();
-    return { seat: i as Seat, token };
+    return { ok: true, seat: i as Seat, token };
   }
 
   leaveLobby(token: string): void {
-    if (this.phase !== 'lobby') return;
+    if (this._phase !== 'lobby') return;
     const i = this.findSlot(token);
     if (i === -1) return;
     const wasIdle = this.isIdle();
     this.slots.splice(i, 1);
     this.slots.push(null);
-    this.touch(wasIdle);
+    this.markIdleStartIfNowIdle(wasIdle);
   }
 
   markConnected(token: string, connected: boolean): Seat | null {
@@ -98,8 +109,7 @@ export class Room {
     if (i === -1) return null;
     const wasIdle = this.isIdle();
     this.slots[i]!.connected = connected;
-    if (connected && wasIdle) this.idleSince = this.now();
-    this.touch(wasIdle);
+    this.markIdleStartIfNowIdle(wasIdle);
     return i as Seat;
   }
 
@@ -113,28 +123,24 @@ export class Room {
     return i === -1 ? null : this.slots[i]!.token;
   }
 
-  begin(token: string): { ok: true } | { error: string } {
-    if (this.phase !== 'lobby') return { error: 'A partida já começou.' };
-    if (token !== this.creatorToken() || this.findSlot(token) === -1) {
-      return { error: 'Só quem criou a sala pode iniciar.' };
+  begin(token: string): Ack {
+    if (this._phase !== 'lobby') return { ok: false, reason: MATCH_ALREADY_STARTED };
+    if (token !== this.creatorToken() || this.findSlot(token) === -1) return { ok: false, reason: ONLY_CREATOR_STARTS };
+    for (let i = 0; i < SEAT_COUNT; i++) {
+      if (this.slots[i] === null) this.slots[i] = { name: botName(i), token: '', kind: 'bot', connected: false };
     }
-    for (let i = 0; i < 4; i++) {
-      if (this.slots[i] === null) {
-        this.slots[i] = { name: `Bot ${i + 1}`, token: '', kind: 'bot', connected: false };
-      }
-    }
-    this.phase = 'playing';
+    this._phase = 'playing';
     return { ok: true };
   }
 
   finish(): void {
-    if (this.phase === 'playing') this.phase = 'finished';
+    if (this._phase === 'playing') this._phase = 'finished';
   }
 
-  restart(token: string): { ok: true } | { error: string } {
-    if (this.phase !== 'finished') return { error: 'A partida ainda não terminou.' };
-    if (token !== this.creatorToken()) return { error: 'Só quem criou a sala pode jogar de novo.' };
-    this.phase = 'playing';
+  restart(token: string): Ack {
+    if (this._phase !== 'finished') return { ok: false, reason: MATCH_NOT_OVER };
+    if (token !== this.creatorToken()) return { ok: false, reason: ONLY_CREATOR_REMATCHES };
+    this._phase = 'playing';
     return { ok: true };
   }
 

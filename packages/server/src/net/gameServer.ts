@@ -2,7 +2,7 @@ import { randomBytes, randomInt } from 'node:crypto';
 import type { Server, Socket } from 'socket.io';
 import { mulberry32, type Action, type PlayerView, type Rng, type Seat, type Shuffler } from '@truco/engine';
 import type { Ack, ClientToServerEvents, ServerToClientEvents } from '@truco/protocol';
-import { Room } from '../rooms/Room';
+import type { Room } from '../rooms/Room';
 import { RoomRegistry } from '../rooms/RoomRegistry';
 import { generateRoomCode } from '../rooms/roomCode';
 import { MatchRunner } from '../game/MatchRunner';
@@ -282,14 +282,15 @@ export class GameServer {
   private createRoom(socket: IoSocket, p: Record<string, unknown>): Result {
     const name = str(p, 'name', MAX_NAME_INPUT, 'Nome');
     this.requireFree(socket);
-    const room = this.registry.create();
-    if (!(room instanceof Room)) return { ok: false, reason: room.error };
+    const created = this.registry.create();
+    if (!created.ok) return created;
+    const { room } = created;
     const entry: RoomEntry = { room, runner: null, sockets: new Map() };
     this.entries.set(room.code, entry);
     const joined = room.join(name, () => this.newToken());
-    if ('error' in joined) {
+    if (!joined.ok) {
       this.dropRoom(room.code);
-      return { ok: false, reason: joined.error };
+      return joined;
     }
     this.bind(socket, entry, joined.token);
     this.broadcastRoom(entry);
@@ -303,7 +304,7 @@ export class GameServer {
     const entry = this.entryFor(code);
     if (!entry) return { ok: false, reason: 'Sala não encontrada.' };
     const joined = entry.room.join(name, () => this.newToken());
-    if ('error' in joined) return { ok: false, reason: joined.error };
+    if (!joined.ok) return joined;
     this.bind(socket, entry, joined.token);
     this.broadcastRoom(entry);
     return { ok: true, code: entry.room.code, token: joined.token, seat: joined.seat };
@@ -349,8 +350,8 @@ export class GameServer {
 
   private startMatch(socket: IoSocket): Result {
     const { entry, binding } = this.requireBinding(socket);
-    const r = entry.room.begin(binding.token);
-    if ('error' in r) return { ok: false, reason: r.error };
+    const begun = entry.room.begin(binding.token);
+    if (!begun.ok) return begun;
     const runner = this.createRunner(entry);
     entry.runner = runner;
     this.broadcastRoom(entry);
@@ -360,8 +361,8 @@ export class GameServer {
 
   private rematch(socket: IoSocket): Result {
     const { entry, binding } = this.requireBinding(socket);
-    const r = entry.room.restart(binding.token);
-    if ('error' in r) return { ok: false, reason: r.error };
+    const restarted = entry.room.restart(binding.token);
+    if (!restarted.ok) return restarted;
     this.broadcastRoom(entry);
     const runner = entry.runner;
     if (runner && !runner.isStopped()) {

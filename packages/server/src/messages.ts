@@ -1,0 +1,34 @@
+/** Every message the server shows to players (pt-BR), in one place so tests and code share the same text. */
+
+// Room and lobby
+export const DEFAULT_PLAYER_NAME = 'Jogador';
+export const ROOM_FULL = 'A sala está cheia.';
+export const ROOM_NOT_FOUND = 'Sala não encontrada.';
+export const ROOM_GONE = 'Sala não encontrada. Ela pode ter sido encerrada.';
+export const INVALID_SESSION = 'Sessão inválida para esta sala.';
+export const ALREADY_IN_ROOM = 'Você já está em uma sala.';
+export const NOT_IN_ROOM = 'Você não está em uma sala.';
+export const ONLY_CREATOR_STARTS = 'Só quem criou a sala pode iniciar.';
+export const ONLY_CREATOR_REMATCHES = 'Só quem criou a sala pode jogar de novo.';
+export const SERVER_FULL = 'Servidor cheio. Tente de novo em alguns minutos.';
+
+// Match
+export const MATCH_ALREADY_STARTED = 'A partida já começou.';
+export const MATCH_NOT_OVER = 'A partida ainda não terminou.';
+export const MATCH_NOT_RUNNING = 'A partida não está em andamento.';
+export const MATCH_OVER = 'A partida já terminou.';
+export const INVALID_ACTION = 'Ação inválida.';
+export const NOT_YOUR_SEAT = 'Ação de outro jogador.';
+export const ILLEGAL_MOVE = 'Jogada não permitida agora.';
+
+// Input and limits
+export const INVALID_MESSAGE = 'Mensagem inválida.';
+export const FIELD_NAME = 'Nome';
+export const FIELD_CODE = 'Código';
+export const FIELD_SESSION = 'Sessão';
+export const invalidField = (label: string): string => `${label} inválido.`;
+export const fieldTooLong = (label: string): string => `${label} grande demais.`;
+export const TOO_MANY_MESSAGES = 'Muitas mensagens por segundo. Aguarde um pouco.';
+export const TOO_MANY_CONNECTIONS = 'Muitas conexões deste endereço.';
+export const TOO_MANY_ATTEMPTS = 'muitas tentativas, aguarde um minuto';
+export const INTERNAL_ERROR = 'Erro interno do servidor.';

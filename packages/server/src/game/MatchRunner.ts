@@ -17,7 +17,9 @@ import {
   type Shuffler,
   type Team,
 } from '@truco/engine';
+import type { Ack } from '@truco/protocol';
 import { describeError, type Scheduler } from './scheduler';
+import { ILLEGAL_MOVE, INVALID_ACTION, MATCH_NOT_RUNNING, MATCH_OVER, NOT_YOUR_SEAT } from '../messages';
 
 export interface RunnerOptions {
   shuffler: Shuffler;
@@ -35,7 +37,7 @@ export interface RunnerOptions {
   onError?(error: unknown): void;
 }
 
-export type SubmitResult = { ok: true } | { ok: false; reason: string };
+export type SubmitResult = Ack;
 
 const SEATS: Seat[] = [0, 1, 2, 3];
 /** createMatch needs a seed, but every deal goes through the injected shuffler, so its value is never used. */
@@ -106,13 +108,13 @@ export class MatchRunner {
 
   /** Validates untrusted input from `seat` and applies it. */
   submit(seat: Seat, raw: unknown): SubmitResult {
-    if (this.stopped || !this.started) return { ok: false, reason: 'A partida não está em andamento.' };
-    if (this.state.phase === 'matchOver') return { ok: false, reason: 'A partida já terminou.' };
+    if (this.stopped || !this.started) return { ok: false, reason: MATCH_NOT_RUNNING };
+    if (this.state.phase === 'matchOver') return { ok: false, reason: MATCH_OVER };
     const action = parseAction(raw);
-    if (!action) return { ok: false, reason: 'Ação inválida.' };
-    if (action.seat !== seat) return { ok: false, reason: 'Ação de outro jogador.' };
-    if (!isLegal(this.viewFor(seat).legal, action)) return { ok: false, reason: 'Jogada não permitida agora.' };
-    return this.apply(action) ? { ok: true } : { ok: false, reason: 'Jogada não permitida agora.' };
+    if (!action) return { ok: false, reason: INVALID_ACTION };
+    if (action.seat !== seat) return { ok: false, reason: NOT_YOUR_SEAT };
+    if (!isLegal(this.viewFor(seat).legal, action)) return { ok: false, reason: ILLEGAL_MOVE };
+    return this.apply(action) ? { ok: true } : { ok: false, reason: ILLEGAL_MOVE };
   }
 
   /** A seat connected or disconnected: who answers for it may have changed. */
