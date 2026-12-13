@@ -1,22 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMatch, viewFor, type Action, type PlayerView, type Seat } from '@truco/engine';
+import type { Action, PlayerView } from '@truco/engine';
 import type { GameUpdate } from '@truco/protocol';
 import { NetworkSession } from '../src/network/NetworkSession';
 import { FakeSocket } from './fakeSocket';
+import { connectedSession, memoryStorage, serverUpdate, startedTransport } from './helpers';
 import { ACK_TIMEOUT_MS } from '../src/network/NetworkTransport';
-
-/** A real update as the server sends it to `seat`. */
-function serverUpdate(seat: Seat, seed = 1): GameUpdate {
-  const m = createMatch({ seed });
-  return { view: viewFor(m.state, seat), events: [] };
-}
-
-async function connected(): Promise<{ socket: FakeSocket; session: NetworkSession }> {
-  const socket = new FakeSocket();
-  const session = new NetworkSession({ socketFactory: () => socket });
-  await session.connect();
-  return { socket, session };
-}
 
 beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -29,11 +17,8 @@ afterEach(() => {
 
 describe('NetworkTransport', () => {
   it('delivers a server update in screen perspective: seat 1 viewer becomes screen seat 0', async () => {
-    const { socket, session } = await connected();
-    const t = session.transport();
-    const got: GameUpdate[] = [];
-    t.onUpdate((u) => got.push(u));
-    t.start();
+    const { socket, session } = await connectedSession();
+    const { t, got } = startedTransport(session);
     const raw = serverUpdate(1);
     socket.fire('update', raw);
     expect(got).toHaveLength(1);
@@ -44,18 +29,15 @@ describe('NetworkTransport', () => {
   });
 
   it('converts events with the viewer seat', async () => {
-    const { socket, session } = await connected();
-    const t = session.transport();
-    const got: GameUpdate[] = [];
-    t.onUpdate((u) => got.push(u));
-    t.start();
+    const { socket, session } = await connectedSession();
+    const { t, got } = startedTransport(session);
     const raw = serverUpdate(1);
     socket.fire('update', { view: raw.view, events: [{ type: 'cardPlayed', seat: 1, card: { rank: 'A', suit: 'spades' }, faceDown: false }] });
     expect(got[0]!.events[0]).toMatchObject({ type: 'cardPlayed', seat: 0 });
   });
 
   it('buffers updates that arrive before start() and flushes them at start()', async () => {
-    const { socket, session } = await connected();
+    const { socket, session } = await connectedSession();
     const t = session.transport();
     const got: GameUpdate[] = [];
     t.onUpdate((u) => got.push(u));
@@ -67,20 +49,17 @@ describe('NetworkTransport', () => {
   });
 
   it('an update that arrives before transport() is created still reaches it (lobby switches scenes on it)', async () => {
-    const { socket, session } = await connected();
+    const { socket, session } = await connectedSession();
     let seen = 0;
     session.onUpdate(() => seen++);
     socket.fire('update', serverUpdate(3));
     expect(seen).toBe(1);
-    const t = session.transport();
-    const got: GameUpdate[] = [];
-    t.onUpdate((u) => got.push(u));
-    t.start();
+    const { t, got } = startedTransport(session);
     expect(got).toHaveLength(1);
   });
 
   it('a transport created inside a session onUpdate callback receives that same update', async () => {
-    const { socket, session } = await connected();
+    const { socket, session } = await connectedSession();
     const got: GameUpdate[] = [];
     session.onUpdate(() => {
       const t = session.transport();
@@ -92,7 +71,7 @@ describe('NetworkTransport', () => {
   });
 
   it('send converts a screen action to server seats and resolves with the ack', async () => {
-    const { socket, session } = await connected();
+    const { socket, session } = await connectedSession();
     const t = session.transport();
     t.start();
     socket.fire('update', serverUpdate(1));
@@ -105,7 +84,7 @@ describe('NetworkTransport', () => {
   });
 
   it('an {ok:false} ack resolves with ok:false and the reason', async () => {
-    const { socket, session } = await connected();
+    const { socket, session } = await connectedSession();
     const t = session.transport();
     t.start();
     socket.fire('update', serverUpdate(1));
@@ -116,7 +95,7 @@ describe('NetworkTransport', () => {
 
   it('no ack within 5 s resolves ok:false; a late ack is ignored', async () => {
     vi.useFakeTimers();
-    const { socket, session } = await connected();
+    const { socket, session } = await connectedSession();
     const t = session.transport();
     t.start();
     socket.fire('update', serverUpdate(1));
@@ -135,7 +114,7 @@ describe('NetworkTransport', () => {
   });
 
   it('send before any update or while disconnected resolves ok:false without emitting', async () => {
-    const { socket, session } = await connected();
+    const { socket, session } = await connectedSession();
     const t = session.transport();
     t.start();
     await expect(t.send({ type: 'fold', seat: 0 })).resolves.toMatchObject({ ok: false });
@@ -146,11 +125,8 @@ describe('NetworkTransport', () => {
   });
 
   it('stop() prevents further deliveries and does not close the session', async () => {
-    const { socket, session } = await connected();
-    const t = session.transport();
-    const got: GameUpdate[] = [];
-    t.onUpdate((u) => got.push(u));
-    t.start();
+    const { socket, session } = await connectedSession();
+    const { t, got } = startedTransport(session);
     socket.fire('update', serverUpdate(1));
     t.stop();
     socket.fire('update', serverUpdate(1));
@@ -165,7 +141,7 @@ describe('NetworkTransport', () => {
   });
 
   it('a throwing listener does not stop later listeners', async () => {
-    const { socket, session } = await connected();
+    const { socket, session } = await connectedSession();
     const t = session.transport();
     const got: PlayerView[] = [];
     t.onUpdate(() => {
@@ -180,14 +156,9 @@ describe('NetworkTransport', () => {
 
 describe('NetworkSession', () => {
   it('createRoom resolves with the ack, records the seat and saves the session', async () => {
-    const store = new Map<string, string>();
-    vi.stubGlobal('localStorage', {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => void store.set(k, v),
-      removeItem: (k: string) => void store.delete(k),
-    });
+    const store = memoryStorage();
     try {
-      const { socket, session } = await connected();
+      const { socket, session } = await connectedSession();
       const p = session.createRoom('Ana');
       expect(socket.emitted.at(-1)!.args[0]).toEqual({ name: 'Ana' });
       socket.lastAck('createRoom')({ ok: true, code: 'BCDF', token: 'tok', seat: 0 });
@@ -204,7 +175,7 @@ describe('NetworkSession', () => {
   });
 
   it('roomState updates the seat and reaches onRoomState listeners', async () => {
-    const { socket, session } = await connected();
+    const { socket, session } = await connectedSession();
     const states: unknown[] = [];
     session.onRoomState((s) => states.push(s));
     socket.fire('roomState', { code: 'BCDF', phase: 'lobby', creatorSeat: 0, seats: [], yourSeat: 2 });
@@ -214,7 +185,7 @@ describe('NetworkSession', () => {
 
   it('rejoin, startMatch and rematch resolve with the server ack; a missing ack times out', async () => {
     vi.useFakeTimers();
-    const { socket, session } = await connected();
+    const { socket, session } = await connectedSession();
     const r = session.rejoin('BCDF', 'tok');
     expect(socket.emitted.at(-1)!.args[0]).toEqual({ code: 'BCDF', token: 'tok' });
     socket.lastAck('rejoin')({ ok: true, seat: 3 });
@@ -229,7 +200,7 @@ describe('NetworkSession', () => {
   });
 
   it('onDisconnect fires when the socket drops; listeners can unsubscribe', async () => {
-    const { socket, session } = await connected();
+    const { socket, session } = await connectedSession();
     let drops = 0;
     const off = session.onDisconnect(() => drops++);
     socket.fire('disconnect', 'transport close');

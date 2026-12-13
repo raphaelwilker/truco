@@ -1,18 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMatch, viewFor, type Seat } from '@truco/engine';
-import type { GameUpdate, RoomStateMessage } from '@truco/protocol';
+import type { Seat } from '@truco/engine';
+import type { RoomStateMessage } from '@truco/protocol';
 import { NetworkSession, RECONNECT_GIVE_UP_MS, lobbyDroppedMessage, type SessionStatus } from '../src/network/NetworkSession';
 import { loadSession, saveSession } from '../src/network/storedSession';
 import { FakeSocket } from './fakeSocket';
-
-function memoryStorage(): void {
-  const store = new Map<string, string>();
-  vi.stubGlobal('localStorage', {
-    getItem: (k: string) => store.get(k) ?? null,
-    setItem: (k: string, v: string) => void store.set(k, v),
-    removeItem: (k: string) => void store.delete(k),
-  });
-}
+import { memoryStorage, serverUpdate } from './helpers';
 
 function roomState(phase: RoomStateMessage['phase'], yourSeat: Seat = 0): RoomStateMessage {
   return {
@@ -24,9 +16,6 @@ function roomState(phase: RoomStateMessage['phase'], yourSeat: Seat = 0): RoomSt
   };
 }
 
-function update(seat: Seat = 0): GameUpdate {
-  return { view: viewFor(createMatch({ seed: 1 }).state, seat), events: [] };
-}
 
 /** A session that created room BCDF (token "tok") on a fake socket. */
 async function inRoom(): Promise<{ socket: FakeSocket; session: NetworkSession; statuses: SessionStatus[] }> {
@@ -65,11 +54,11 @@ describe('NetworkSession room state', () => {
   it('a new match (phase becomes playing) drops updates left over from the previous one', async () => {
     const { socket, session } = await inRoom();
     socket.fire('roomState', roomState('finished'));
-    socket.fire('update', update()); // tail of the old match, nobody attached
+    socket.fire('update', serverUpdate()); // tail of the old match, nobody attached
     expect(session.hasUnclaimedUpdates).toBe(true);
     socket.fire('roomState', roomState('playing'));
     expect(session.hasUnclaimedUpdates).toBe(false);
-    socket.fire('update', update());
+    socket.fire('update', serverUpdate());
     expect(session.hasUnclaimedUpdates).toBe(true);
     socket.fire('roomState', roomState('playing')); // still the same match: nothing dropped
     expect(session.hasUnclaimedUpdates).toBe(true);
@@ -77,12 +66,12 @@ describe('NetworkSession room state', () => {
 
   it('hasRunningMatchUpdate ignores leftover matchOver views', async () => {
     const { socket, session } = await inRoom();
-    const over = update();
+    const over = serverUpdate();
     over.view = { ...over.view, phase: 'matchOver' };
     socket.fire('update', over);
     expect(session.hasUnclaimedUpdates).toBe(true);
     expect(session.hasRunningMatchUpdate).toBe(false);
-    socket.fire('update', update());
+    socket.fire('update', serverUpdate());
     expect(session.hasRunningMatchUpdate).toBe(true);
   });
 });
