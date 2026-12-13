@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Seat } from '@truco/engine';
 import type { RoomSeatInfo, RoomSnapshot } from '@truco/protocol';
-import { LOCAL_SEATS, droppedNames, lobbySeatLine, returnedNames, seatDisplay, victoryText } from '../src/ui/seatNames';
+import { LOCAL_SEATS, droppedNames, identityAt, lobbySeatLine, returnedNames, seatDisplay, victoryText } from '../src/ui/seatNames';
 
 function room(seats: Array<Partial<RoomSeatInfo> & { name: string }>, phase: RoomSnapshot['phase'] = 'playing'): RoomSnapshot {
   return {
@@ -75,5 +75,12 @@ describe('lobbySeatLine', () => {
     expect(lobbySeatLine(r, 1)).toEqual({ name: 'Bia', tags: ['offline'], empty: false });
     expect(lobbySeatLine(r, 2)).toEqual({ name: 'vaga', tags: [], empty: true });
     expect(lobbySeatLine(r, 3)).toEqual({ name: 'Duda', tags: ['você'], empty: false });
+  });
+});
+
+describe('identityAt', () => {
+  it('one seat of a display, as its badge shows it', () => {
+    expect(identityAt(LOCAL_SEATS, 0)).toEqual({ name: 'Juca', isBot: false });
+    expect(identityAt(LOCAL_SEATS, 2)).toEqual({ name: 'Bot 3', isBot: true });
   });
 });

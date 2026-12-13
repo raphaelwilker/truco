@@ -8,6 +8,11 @@ export interface SeatDisplay {
   bots: boolean[];
 }
 
+/** One seat's name and avatar kind (what its badge shows). */
+export function identityAt(display: SeatDisplay, seat: Seat): { name: string; isBot: boolean } {
+  return { name: display.names[seat] ?? '', isBot: display.bots[seat] ?? true };
+}
+
 /** The local match against bots: always the same four seats. */
 export const LOCAL_SEATS: SeatDisplay = { names: ['Juca', 'Bot 2', 'Bot 3', 'Bot 4'], bots: [false, true, true, true] };
 

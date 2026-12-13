@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 import { STAGE } from '../layout';
 import type { NetworkSession } from '../network/NetworkSession';
-import { seatDisplay } from '../ui/seatNames';
+import { seatDisplay, type SeatDisplay } from '../ui/seatNames';
 import { bigButton } from '../ui/bigButton';
 import { makeText } from '../ui/text';
 import type { TableSceneData } from './TableScene';
@@ -19,7 +19,7 @@ export function isCreator(session: NetworkSession): boolean {
 }
 
 /** Seat names for the session's room, in screen order. */
-export function onlineSeats(session: NetworkSession): { names: string[]; bots: boolean[] } {
+export function onlineSeats(session: NetworkSession): SeatDisplay {
   const room = session.lastRoom;
   if (!room || session.seat === null) return { names: ['Você', 'Bot', 'Bot', 'Bot'], bots: [false, true, true, true] };
   return seatDisplay(room, session.seat);
@@ -27,8 +27,7 @@ export function onlineSeats(session: NetworkSession): { names: string[]; bots: b
 
 /** Opens the table on the session's room; its transport claims every update not shown yet. */
 export function startOnlineTable(scene: Phaser.Scene, session: NetworkSession): void {
-  const seats = onlineSeats(session);
-  const data: TableSceneData = { mode: 'online', transport: session.transport(), names: seats.names, bots: seats.bots, session };
+  const data: TableSceneData = { mode: 'online', transport: session.transport(), seats: onlineSeats(session), session };
   scene.scene.start('Table', data);
 }
 
