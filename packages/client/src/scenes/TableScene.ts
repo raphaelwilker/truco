@@ -76,7 +76,7 @@ export class TableScene extends Phaser.Scene {
     this.queue = new EventQueue();
     this.latest = null;
     this.awaitingUpdate = false;
-    this.sendSeq = 0;
+    // sendSeq is never reset: Phaser reuses this instance, and a late failure from the previous match must not match a new send.
     this.ending = false;
     this.handsStarted = 0;
     this.sentLog = [];
