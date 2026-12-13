@@ -1,9 +1,9 @@
 import Phaser from 'phaser';
 import { STAGE } from '../layout';
 import { newMatchSeed } from '../session';
-import { NetworkSession, isConnectionFailure } from '../network/NetworkSession';
+import { NetworkSession } from '../network/NetworkSession';
 import { MAX_NAME_LENGTH, loadPlayerName, savePlayerName } from '../network/playerName';
-import { clearSession, loadSession } from '../network/storedSession';
+import { loadSession } from '../network/storedSession';
 import { TableBackground } from '../ui/TableBackground';
 import { bigButton } from '../ui/bigButton';
 import { makeText } from '../ui/text';
@@ -13,6 +13,8 @@ import { startOnlineTable } from './online';
 export interface MenuData {
   /** Shown once, e.g. why the online room was left. */
   notice?: string;
+  /** Prefills the room code field (after a lobby drop). */
+  code?: string;
 }
 
 const NO_SERVER = 'Não foi possível conectar ao servidor. Tente de novo em instantes.';
@@ -45,7 +47,7 @@ export class MenuScene extends Phaser.Scene {
     this.nameInput = textInput(this, 660, 545, { width: 240, maxLength: MAX_NAME_LENGTH, placeholder: 'Jogador', value: loadPlayerName(), id: 'truco-name' });
     this.nameInput.addEventListener('input', () => savePlayerName(this.nameInput.value));
     bigButton(this, 395, 622, 'Criar sala', () => void this.createRoom(), SMALL);
-    this.codeInput = textInput(this, 640, 622, { width: 150, maxLength: 4, placeholder: 'CÓDIGO', upperCase: true, id: 'truco-code' });
+    this.codeInput = textInput(this, 640, 622, { width: 150, maxLength: 4, placeholder: 'CÓDIGO', upperCase: true, id: 'truco-code', value: data?.code ?? '' });
     this.codeInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') void this.joinRoom();
     });
@@ -131,11 +133,11 @@ export class MenuScene extends Phaser.Scene {
       if (!stored) return this.notice('Nenhuma sala guardada.');
       const session = await this.connect();
       if (!session) return;
-      const a = await session.rejoin(stored.code, stored.token);
-      if (!a.ok) {
-        session.close();
-        if (!isConnectionFailure(a.reason)) clearSession(); // the server said the seat is gone
-        this.scene.restart({ notice: a.reason });
+      // A lobby seat is freed by a drop: recoverSeat then enters the room again with the same name.
+      const r = await session.recoverSeat(stored.code, stored.token, stored.name, true);
+      if (!r.ok) {
+        session.close(); // recoverSeat already dropped the stored token if the server said it is dead
+        this.scene.restart({ notice: r.reason, code: r.prefillCode });
         return;
       }
       if (session.lastRoom?.phase === 'lobby') this.scene.start('Lobby', { session });

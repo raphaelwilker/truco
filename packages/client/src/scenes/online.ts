@@ -53,7 +53,7 @@ export function watchConnection(scene: Phaser.Scene, session: NetworkSession): v
   };
   const apply = (): void => {
     const s = session.status;
-    if (s.kind === 'lost') scene.scene.start('Menu', { notice: s.reason });
+    if (s.kind === 'lost') scene.scene.start('Menu', { notice: s.reason, code: s.prefillCode });
     else show(s.kind === 'reconnecting');
   };
   apply();

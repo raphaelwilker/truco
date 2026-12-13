@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMatch, viewFor, type Seat } from '@truco/engine';
 import type { GameUpdate, RoomStateMessage } from '@truco/protocol';
-import { NetworkSession, RECONNECT_GIVE_UP_MS, type SessionStatus } from '../src/network/NetworkSession';
+import { NetworkSession, RECONNECT_GIVE_UP_MS, lobbyDroppedMessage, type SessionStatus } from '../src/network/NetworkSession';
 import { loadSession, saveSession } from '../src/network/storedSession';
 import { FakeSocket } from './fakeSocket';
 
@@ -101,12 +101,12 @@ describe('NetworkSession reconnection', () => {
     expect(statuses.at(-1)).toEqual({ kind: 'online' });
   });
 
-  it('a refused rejoin ends the session: lost with the reason, stored session cleared, socket closed', async () => {
+  it('a rejoin refused as INVALID_SESSION (outside the lobby) ends the session: lost, stored session cleared, socket closed', async () => {
     const { socket, session, statuses } = await inRoom();
     expect(loadSession()?.token).toBe('tok');
     socket.drop();
     socket.reconnect();
-    socket.lastAck('rejoin')({ ok: false, reason: 'Sessão inválida.' });
+    socket.lastAck('rejoin')({ ok: false, reason: 'Sessão inválida.', code: 'INVALID_SESSION' });
     await vi.waitFor(() => expect(session.status.kind).toBe('lost'));
     expect(statuses.at(-1)).toEqual({ kind: 'lost', reason: 'Sessão inválida.' });
     expect(loadSession()).toBeNull();
@@ -118,9 +118,88 @@ describe('NetworkSession reconnection', () => {
     saveSession({ code: 'ZZZZ', token: 'other', name: 'Bia' });
     socket.drop();
     socket.reconnect();
-    socket.lastAck('rejoin')({ ok: false, reason: 'Sessão inválida.' });
+    socket.lastAck('rejoin')({ ok: false, reason: 'Sessão inválida.', code: 'INVALID_SESSION' });
     await vi.waitFor(() => expect(session.status.kind).toBe('lost'));
     expect(loadSession()?.code).toBe('ZZZZ');
+  });
+
+  it('ROOM_GONE also clears the stored session', async () => {
+    const { socket, session } = await inRoom();
+    socket.fire('roomState', roomState('playing'));
+    socket.drop();
+    socket.reconnect();
+    socket.lastAck('rejoin')({ ok: false, reason: 'Sala não encontrada.', code: 'ROOM_GONE' });
+    await vi.waitFor(() => expect(session.status.kind).toBe('lost'));
+    expect(loadSession()).toBeNull();
+  });
+
+  it('other refusals (rate limit, internal error, no code) end the session but keep the stored token', async () => {
+    for (const code of ['TOO_MANY_ATTEMPTS', 'TOO_MANY_MESSAGES', 'INTERNAL_ERROR', undefined]) {
+      const { socket, session, statuses } = await inRoom();
+      socket.drop();
+      socket.reconnect();
+      socket.lastAck('rejoin')({ ok: false, reason: 'espere', ...(code ? { code } : {}) });
+      await vi.waitFor(() => expect(session.status.kind).toBe('lost'));
+      expect(statuses.at(-1)).toEqual({ kind: 'lost', reason: 'espere' });
+      expect(loadSession()?.token).toBe('tok');
+    }
+  });
+
+  it('a lobby drop: INVALID_SESSION makes it enter the room again with the same name and stay online', async () => {
+    const { socket, session, statuses } = await inRoom();
+    socket.fire('roomState', roomState('lobby'));
+    socket.drop();
+    socket.reconnect();
+    socket.lastAck('rejoin')({ ok: false, reason: 'Sessão inválida.', code: 'INVALID_SESSION' });
+    await vi.waitFor(() => expect(socket.emitted.filter((e) => e.event === 'joinRoom')).toHaveLength(1));
+    expect(socket.emitted.find((e) => e.event === 'joinRoom')!.args[0]).toEqual({ code: 'BCDF', name: 'Ana' });
+    socket.lastAck('joinRoom')({ ok: true, code: 'BCDF', token: 'tok2', seat: 1 });
+    await vi.waitFor(() => expect(session.status.kind).toBe('online'));
+    expect(statuses.at(-1)).toEqual({ kind: 'online' });
+    expect(loadSession()).toEqual({ code: 'BCDF', token: 'tok2', name: 'Ana' });
+    expect(session.seat).toBe(1);
+    // a later drop rejoins with the new token
+    socket.drop();
+    socket.reconnect();
+    expect(rejoins(socket).at(-1)!.args[0]).toEqual({ code: 'BCDF', token: 'tok2' });
+  });
+
+  it('a lobby drop where entering again fails: lost with the "saiu da sala" message and the code to prefill', async () => {
+    const { socket, session, statuses } = await inRoom();
+    socket.fire('roomState', roomState('lobby'));
+    socket.drop();
+    socket.reconnect();
+    socket.lastAck('rejoin')({ ok: false, reason: 'Sessão inválida.', code: 'INVALID_SESSION' });
+    await vi.waitFor(() => expect(socket.emitted.some((e) => e.event === 'joinRoom')).toBe(true));
+    socket.lastAck('joinRoom')({ ok: false, reason: 'A sala está cheia.', code: 'ROOM_FULL' });
+    await vi.waitFor(() => expect(session.status.kind).toBe('lost'));
+    expect(statuses.at(-1)).toEqual({ kind: 'lost', reason: lobbyDroppedMessage('BCDF'), prefillCode: 'BCDF' });
+    expect(loadSession()).toBeNull();
+  });
+
+  it('recoverSeat (menu "Voltar para a sala"): INVALID_SESSION tries to enter again; a started match keeps the server reason', async () => {
+    const socket = new FakeSocket();
+    const session = new NetworkSession({ socketFactory: () => socket });
+    await session.connect();
+    saveSession({ code: 'BCDF', token: 'tok', name: 'Ana' });
+    const r = session.recoverSeat('BCDF', 'tok', 'Ana', true);
+    socket.lastAck('rejoin')({ ok: false, reason: 'Sessão inválida.', code: 'INVALID_SESSION' });
+    await vi.waitFor(() => expect(socket.emitted.some((e) => e.event === 'joinRoom')).toBe(true));
+    socket.lastAck('joinRoom')({ ok: false, reason: 'A partida já começou.', code: 'MATCH_ALREADY_STARTED' });
+    expect(await r).toEqual({ ok: false, reason: 'Sessão inválida.', dead: true });
+    expect(loadSession()).toBeNull();
+  });
+
+  it('recoverSeat keeps the stored session on a non-fatal refusal', async () => {
+    const socket = new FakeSocket();
+    const session = new NetworkSession({ socketFactory: () => socket });
+    await session.connect();
+    saveSession({ code: 'BCDF', token: 'tok', name: 'Ana' });
+    const r = session.recoverSeat('BCDF', 'tok', 'Ana', true);
+    socket.lastAck('rejoin')({ ok: false, reason: 'muitas tentativas', code: 'TOO_MANY_ATTEMPTS' });
+    expect(await r).toEqual({ ok: false, reason: 'muitas tentativas', dead: false });
+    expect(socket.emitted.some((e) => e.event === 'joinRoom')).toBe(false);
+    expect(loadSession()?.token).toBe('tok');
   });
 
   it('the server closing this connection (seat taken by another tab) is lost at once, with no rejoin', async () => {

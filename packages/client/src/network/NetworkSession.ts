@@ -1,6 +1,6 @@
 import { io, type Socket } from 'socket.io-client';
 import type { Action, Seat } from '@truco/engine';
-import type { Ack, ClientToServerEvents, GameUpdate, RoomStateMessage, ServerToClientEvents } from '@truco/protocol';
+import type { Ack, ClientToServerEvents, FailureCode, GameUpdate, RoomStateMessage, ServerToClientEvents } from '@truco/protocol';
 import { ACK_TIMEOUT_MS, NetworkTransport, type TransportLink } from './NetworkTransport';
 import { serverUrl } from './serverUrl';
 import { clearSession, loadSession, saveSession } from './storedSession';
@@ -48,8 +48,24 @@ export function isConnectionFailure(reason: string): boolean {
   return reason === LOST_CONNECTION || reason === NO_ANSWER || reason === NOT_CONNECTED;
 }
 
-/** The connection as the scenes show it: in the room, trying to get back in, or out for good (with why). */
-export type SessionStatus = { kind: 'online' } | { kind: 'reconnecting' } | { kind: 'lost'; reason: string };
+/** Failure codes meaning the stored seat token will never work again. */
+const DEAD_SEAT: ReadonlySet<FailureCode | undefined> = new Set<FailureCode | undefined>(['INVALID_SESSION', 'ROOM_GONE']);
+
+/** Message after a lobby drop cost the seat and entering again failed. */
+export const lobbyDroppedMessage = (code: string): string =>
+  `Sua conexão caiu e você saiu da sala ${code}. Entre de novo com o código.`;
+
+/**
+ * The connection as the scenes show it: in the room, trying to get back in, or out for good (with why, and a
+ * room code the menu can prefill).
+ */
+export type SessionStatus =
+  | { kind: 'online' }
+  | { kind: 'reconnecting' }
+  | { kind: 'lost'; reason: string; prefillCode?: string };
+
+/** Result of `recoverSeat`: back in the room, or why not (`dead`: the stored token was dropped). */
+export type Recovery = { ok: true } | { ok: false; reason: string; dead: boolean; prefillCode?: string };
 
 function defaultSocket(): SessionSocket {
   const socket: Socket<ServerToClientEvents, ClientToServerEvents> = io(serverUrl(), { autoConnect: false });
@@ -65,7 +81,7 @@ export class NetworkSession implements TransportLink {
   lastRoom: RoomStateMessage | null = null;
   private _status: SessionStatus = { kind: 'online' };
   /** The room this session holds a seat in, so a dropped connection can `rejoin` it. */
-  private membership: { code: string; token: string } | null = null;
+  private membership: { code: string; token: string; name: string } | null = null;
   private giveUpTimer: ReturnType<typeof setTimeout> | null = null;
   private statusListeners: Array<(s: SessionStatus) => void> = [];
   private socket: SessionSocket | null = null;
@@ -141,13 +157,34 @@ export class NetworkSession implements TransportLink {
     return a;
   }
 
-  async rejoin(code: string, token: string): Promise<Ack<{ seat: Seat }>> {
+  /** `name` is kept for re-entering a lobby (see `recoverSeat`). */
+  async rejoin(code: string, token: string, name = this.membership?.name ?? ''): Promise<Ack<{ seat: Seat }>> {
     const a = await this.request('rejoin', { code, token });
     if (a.ok) {
       this.seat = a.seat;
-      this.membership = { code: code.trim().toUpperCase(), token };
+      this.membership = { code: code.trim().toUpperCase(), token, name };
     }
     return a;
+  }
+
+  /**
+   * Gets the seat back with the stored token. A lobby seat is freed by a drop, so when `tryJoin` and the server
+   * says the session is invalid, enters the room again with the same name. The stored session is cleared only
+   * when the server says the token is dead (INVALID_SESSION, ROOM_GONE); any other failure keeps it.
+   */
+  async recoverSeat(code: string, token: string, name: string, tryJoin: boolean): Promise<Recovery> {
+    const a = await this.rejoin(code, token, name);
+    if (a.ok) return { ok: true };
+    const dead = DEAD_SEAT.has(a.code);
+    if (dead) forgetStoredToken(token);
+    if (a.code === 'INVALID_SESSION' && tryJoin) {
+      const j = await this.joinRoom(code, name);
+      if (j.ok) return { ok: true };
+      if (isConnectionFailure(j.reason)) return { ok: false, reason: j.reason, dead };
+      if (j.code === 'MATCH_ALREADY_STARTED') return { ok: false, reason: a.reason, dead };
+      return { ok: false, reason: lobbyDroppedMessage(code.trim().toUpperCase()), dead, prefillCode: code.trim().toUpperCase() };
+    }
+    return { ok: false, reason: a.reason, dead };
   }
 
   startMatch(): Promise<Ack> {
@@ -225,7 +262,7 @@ export class NetworkSession implements TransportLink {
   private enterRoom(a: { code: string; token: string; seat: Seat }, name: string): void {
     this.seat = a.seat;
     this.unclaimed = [];
-    this.membership = { code: a.code, token: a.token };
+    this.membership = { code: a.code, token: a.token, name };
     saveSession({ code: a.code, token: a.token, name });
   }
 
@@ -262,24 +299,24 @@ export class NetworkSession implements TransportLink {
   private onConnected(): void {
     const room = this.membership;
     if (!room || this._status.kind !== 'reconnecting') return;
-    void this.rejoin(room.code, room.token).then((a) => {
-      if (this.membership?.token !== room.token) return; // left or lost meanwhile
-      if (a.ok) {
+    const wasLobby = this.lastRoom?.phase === 'lobby';
+    void this.recoverSeat(room.code, room.token, room.name, wasLobby).then((r) => {
+      if (!this.membership) return; // left or lost meanwhile
+      if (r.ok) {
         this.clearGiveUp();
         this.setStatus({ kind: 'online' });
-      } else if (!this.socket?.connected) {
-        // Fell again before the answer: the next reconnection tries again.
+      } else if (r.reason === LOST_CONNECTION || r.reason === NOT_CONNECTED) {
+        // Fell again before the answer: the next reconnection tries again (the give-up timer still runs).
       } else {
-        if (a.reason !== NO_ANSWER && loadSession()?.token === room.token) clearSession();
-        this.lose(a.reason);
+        this.lose(r.reason, r.prefillCode);
       }
     });
   }
 
-  private lose(reason: string): void {
+  private lose(reason: string, prefillCode?: string): void {
     this.forgetRoom();
     this.socket?.disconnect();
-    this.setStatus({ kind: 'lost', reason });
+    this.setStatus(prefillCode ? { kind: 'lost', reason, prefillCode } : { kind: 'lost', reason });
   }
 
   private forgetRoom(): void {
@@ -346,4 +383,9 @@ export class NetworkSession implements TransportLink {
       }
     });
   }
+}
+
+/** Drops the stored session only if it still holds this token (another tab may have stored a different one). */
+function forgetStoredToken(token: string): void {
+  if (loadSession()?.token === token) clearSession();
 }
