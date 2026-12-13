@@ -502,16 +502,16 @@ describe('servidor socket.io: limites', () => {
     expect((await again.emit('createRoom', { name: 'ok' })).ok).toBe(true);
   });
 
-  it('com trustProxy, o primeiro IP do x-forwarded-for e o endereco do cliente', async () => {
-    const trusted = startServer({ trustProxy: true });
-    for (let i = 0; i < MAX_CONNECTIONS_PER_IP; i++) await connect(trusted.port, { 'x-forwarded-for': '203.0.113.7, 10.0.0.1' });
-    await expect(connect(trusted.port, { 'x-forwarded-for': '203.0.113.7' })).rejects.toThrow(TOO_MANY_CONNECTIONS);
-    const other = await connect(trusted.port, { 'x-forwarded-for': '198.51.100.2' });
+  it('com 1 proxy confiavel, vale o ultimo IP do x-forwarded-for; o forjado a esquerda nao muda nada', async () => {
+    const trusted = startServer({ trustProxyHops: 1 });
+    for (let i = 0; i < MAX_CONNECTIONS_PER_IP; i++) await connect(trusted.port, { 'x-forwarded-for': `10.9.9.${i}, 203.0.113.7` });
+    await expect(connect(trusted.port, { 'x-forwarded-for': '1.2.3.4, 203.0.113.7' })).rejects.toThrow(TOO_MANY_CONNECTIONS);
+    const other = await connect(trusted.port, { 'x-forwarded-for': '203.0.113.7, 198.51.100.2' });
     expect(other.socket.connected).toBe(true);
   });
 
-  it('sem trustProxy, o x-forwarded-for e ignorado', async () => {
-    const plain = startServer({ trustProxy: false });
+  it('sem proxy confiavel (0), o x-forwarded-for e ignorado', async () => {
+    const plain = startServer({ trustProxyHops: 0 });
     for (let i = 0; i < MAX_CONNECTIONS_PER_IP; i++) await connect(plain.port, { 'x-forwarded-for': `198.51.100.${i}` });
     await expect(connect(plain.port, { 'x-forwarded-for': '192.0.2.99' })).rejects.toThrow(TOO_MANY_CONNECTIONS);
   });

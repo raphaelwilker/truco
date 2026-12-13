@@ -6,8 +6,10 @@ const DEV_ORIGIN = 'http://localhost:5173';
 export interface ServerEnvConfig {
   port: number;
   corsOrigin: string[];
-  /** Read the client address from `x-forwarded-for` (needed behind Render's proxy). */
-  trustProxy: boolean;
+  /** Reverse proxies in front of the server whose `x-forwarded-for` entries are trusted (0 = TCP peer). */
+  trustProxyHops: number;
+  /** `LOG_CLIENT_IP=1`: log each connection's address (temporary, to confirm TRUST_PROXY_HOPS). */
+  logClientIp?: boolean;
   /** Optional match pace (ms), e.g. a short pace for browser checks; unset keeps the server defaults. */
   botDelayMs?: number;
   nextHandDelayMs?: number;
@@ -30,6 +32,15 @@ function readPort(raw: string | undefined): number {
   return port;
 }
 
+const MAX_PROXY_HOPS = 10;
+
+function readHops(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === '') return 0;
+  const hops = Number(raw);
+  if (!Number.isInteger(hops) || hops < 0 || hops > MAX_PROXY_HOPS) throw new Error(`TRUST_PROXY_HOPS inválido: ${raw}`);
+  return hops;
+}
+
 function readOrigins(raw: string | undefined, nodeEnv: string | undefined): string[] {
   const fallback = nodeEnv === 'production' ? [PAGES_ORIGIN] : [PAGES_ORIGIN, DEV_ORIGIN];
   const origins = (raw ?? '')
@@ -40,20 +51,21 @@ function readOrigins(raw: string | undefined, nodeEnv: string | undefined): stri
 }
 
 /**
- * Server settings from the environment: `PORT`, `CORS_ORIGIN`, `TRUST_PROXY`, `NODE_ENV`, and the optional
+ * Server settings from the environment: `PORT`, `CORS_ORIGIN`, `TRUST_PROXY_HOPS`, `LOG_CLIENT_IP`, `NODE_ENV`, and the optional
  * pace `BOT_DELAY_MS`, `NEXT_HAND_DELAY_MS`, `PARTNER_WAIT_MS`.
  */
 export function readConfig(env: Record<string, string | undefined>): ServerEnvConfig {
   const config: ServerEnvConfig = {
     port: readPort(env.PORT),
     corsOrigin: readOrigins(env.CORS_ORIGIN, env.NODE_ENV),
-    trustProxy: env.TRUST_PROXY !== 'false',
+    trustProxyHops: readHops(env.TRUST_PROXY_HOPS),
   };
   const pace = {
     botDelayMs: readDelay('BOT_DELAY_MS', env.BOT_DELAY_MS),
     nextHandDelayMs: readDelay('NEXT_HAND_DELAY_MS', env.NEXT_HAND_DELAY_MS),
     partnerWaitMs: readDelay('PARTNER_WAIT_MS', env.PARTNER_WAIT_MS),
   };
+  if (env.LOG_CLIENT_IP === '1') config.logClientIp = true;
   for (const [k, v] of Object.entries(pace)) if (v !== undefined) Object.assign(config, { [k]: v });
   return config;
 }

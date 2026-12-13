@@ -6,22 +6,34 @@ export const MAX_CONNECTIONS_PER_IP = 20;
 /** Address used when the handshake carries none. */
 export const UNKNOWN_IP = 'unknown';
 
+/**
+ * Client address seen through `hops` trusted reverse proxies. Each proxy appends the address it received from,
+ * so only the last `hops` entries of `x-forwarded-for` are trustworthy and anything to their left may be forged.
+ * `hops` 0 (or a list shorter than `hops`) falls back to the TCP peer: at worst too strict, never forgeable.
+ */
+export function clientIpFrom(forwardedFor: string | string[] | undefined, address: string, hops: number): string {
+  const peer = address || UNKNOWN_IP;
+  if (hops <= 0 || forwardedFor === undefined) return peer;
+  const lines = Array.isArray(forwardedFor) ? forwardedFor : [forwardedFor];
+  const list = lines
+    .join(',')
+    .split(',')
+    .map((x) => x.trim())
+    .filter((x) => x !== '');
+  if (list.length < hops) return peer;
+  return list[list.length - hops] ?? peer;
+}
+
 /** Caps open sockets per client address and remembers each socket's address. */
 export class ConnectionLimiter {
   private readonly openPerIp = new Map<string, number>();
   private readonly ipBySocket = new Map<string, string>();
 
-  constructor(private readonly opts: { trustProxy: boolean; maxPerIp?: number }) {}
+  constructor(private readonly opts: { trustProxyHops: number; maxPerIp?: number; logClientIp?: boolean }) {}
 
-  /** Client address: the first `x-forwarded-for` entry when the proxy is trusted, else the TCP peer. */
+  /** Client address (see `clientIpFrom`). */
   clientIp(socket: Socket): string {
-    if (this.opts.trustProxy) {
-      const header = socket.handshake.headers['x-forwarded-for'];
-      const value = Array.isArray(header) ? header[0] : header;
-      const first = value?.split(',')[0]?.trim();
-      if (first) return first;
-    }
-    return socket.handshake.address || UNKNOWN_IP;
+    return clientIpFrom(socket.handshake.headers['x-forwarded-for'], socket.handshake.address, this.opts.trustProxyHops);
   }
 
   /** Address recorded for an admitted socket. */
@@ -33,6 +45,10 @@ export class ConnectionLimiter {
   admit(socket: Socket, next: (err?: Error) => void): void {
     try {
       const ip = this.clientIp(socket);
+      if (this.opts.logClientIp) {
+        const xff = socket.handshake.headers['x-forwarded-for'];
+        console.log(`conexão: ip=${ip} x-forwarded-for=${JSON.stringify(xff ?? null)} peer=${socket.handshake.address}`);
+      }
       const open = this.openPerIp.get(ip) ?? 0;
       if (open >= (this.opts.maxPerIp ?? MAX_CONNECTIONS_PER_IP)) {
         next(new Error(TOO_MANY_CONNECTIONS));

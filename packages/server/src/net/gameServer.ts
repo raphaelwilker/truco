@@ -33,8 +33,10 @@ export interface GameServerOptions extends MatchTiming {
   roomTtlMs: number;
   /** See RoomRegistryDeps.maxRooms. */
   maxRooms?: number;
-  /** Take the client address from the first `x-forwarded-for` entry (behind a reverse proxy). */
-  trustProxy?: boolean;
+  /** Trusted reverse proxies in front of the server (see `clientIpFrom`); 0 = the TCP peer address. */
+  trustProxyHops?: number;
+  /** Log each connection's chosen address and raw `x-forwarded-for` (to confirm TRUST_PROXY_HOPS after a deploy). */
+  logClientIp?: boolean;
   /** Clock for rate limits and room idleness; injectable so tests don't wait. */
   now?: () => number;
   /** Bot policy override (tests). */
@@ -115,7 +117,7 @@ export class GameServer {
       ttlMs: opts.roomTtlMs,
       maxRooms: opts.maxRooms,
     });
-    this.connections = new ConnectionLimiter({ trustProxy: opts.trustProxy ?? false });
+    this.connections = new ConnectionLimiter({ trustProxyHops: opts.trustProxyHops ?? 0, logClientIp: opts.logClientIp });
     this.messages = new SlidingWindowCounter(MESSAGE_WINDOW_MS, now);
     this.failedAttempts = new SlidingWindowCounter(ATTEMPT_WINDOW_MS, now);
     io.use((socket, next) => this.connections.admit(socket, next));

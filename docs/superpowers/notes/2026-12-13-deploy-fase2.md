@@ -15,7 +15,7 @@ Em dev o cliente usa `http://localhost:3001` por padrão e o servidor libera COR
 ## Passos manuais
 
 1. No Render, crie um **Blueprint** apontando para este repositório (New > Blueprint). Ele lê o `render.yaml` da raiz: serviço web Node, plano `free`, build `npm ci`, start `npm run start -w @truco/server`, healthcheck `/healthz`. Alternativa sem Blueprint: New > Web Service com os mesmos comandos.
-2. Confirme as variáveis do serviço: `CORS_ORIGIN=https://raphaelwilker.github.io` (só a origem, sem barra final nem caminho), `NODE_ENV=production`, `TRUST_PROXY=true`. O Render injeta `PORT` sozinho. Aceita várias origens separadas por vírgula.
+2. Confirme as variáveis do serviço: `CORS_ORIGIN=https://raphaelwilker.github.io` (só a origem, sem barra final nem caminho), `NODE_ENV=production`, `TRUST_PROXY_HOPS=1` (ver "IP do cliente atrás do proxy"). O Render injeta `PORT` sozinho. Aceita várias origens separadas por vírgula.
 3. Espere o deploy ficar "Live" e abra `https://<seu-servico>.onrender.com/healthz`: deve responder `ok`.
 4. No GitHub: Settings > Secrets and variables > Actions > aba **Variables** > New repository variable: nome `SERVER_URL`, valor `https://<seu-servico>.onrender.com` (sem barra final). É variável, não segredo.
 5. Rode o workflow "Deploy GitHub Pages" (push em `master` ou Run workflow) para o build do cliente embutir `VITE_SERVER_URL`. Sem `SERVER_URL` o build cai em `localhost:3001` e o menu mostra "Não foi possível conectar ao servidor".
@@ -26,11 +26,35 @@ Em dev o cliente usa `http://localhost:3001` por padrão e o servidor libera COR
 - As salas ficam só em memória: reinício, novo deploy ou suspensão do serviço apagam todas as partidas em andamento. O cliente volta ao menu com aviso.
 - Cotas de horas gratuitas do Render são limitadas por mês; confira no painel.
 
-## IP do cliente atrás do proxy (item aberto)
+## IP do cliente atrás do proxy
 
-O servidor usa o primeiro (mais à esquerda) valor de `x-forwarded-for` para limitar conexões por IP (`ConnectionLimiter.clientIp`, 20 por IP).
+O servidor limita conexões por IP (`ConnectionLimiter`, 20 por IP) e tentativas falhas de `joinRoom`/`rejoin` por IP. Cada proxy reverso **acrescenta** ao `x-forwarded-for` o endereço de quem falou com ele, então só os últimos valores (os acrescentados pelos proxies que controlamos) são confiáveis; tudo à esquerda pode ter sido escrito pelo cliente.
 
-Conclusão: **não consegui confirmar pela documentação oficial do Render**. O domínio `render.com` não era alcançável da sessão de implementação e a busca só achou fóruns e pedidos de recurso da comunidade, que relatam que o proxy do Render apenas acrescenta ao `x-forwarded-for` sem descartar o valor enviado pelo cliente. Se isso for verdade, o primeiro hop pode ser forjado por quem manda o cabeçalho, e o hop confiável seria o último acrescentado pelo proxy (e pode haver mais de um proxy na frente, o que não pude verificar). Não alterei o código por falta de fonte oficial: com `TRUST_PROXY=false` todos os jogadores compartilhariam o IP do proxy e bateriam juntos no limite de 20 conexões, pior do que o risco atual. Consequência prática: o limite por IP é só uma proteção contra abuso casual, não uma barreira de segurança (a autorização dos assentos usa o token secreto, não o IP). Para endurecer depois: confirmar na documentação do Render quantos proxies ficam na frente e passar a ler o hop contado a partir da direita.
+- `TRUST_PROXY_HOPS=N` (inteiro, padrão `0`): o servidor junta todas as linhas do cabeçalho, separa por vírgula e usa `lista[lista.length - N]`. Com `0`, ou se a lista tiver menos de `N` valores, usa o endereço TCP do socket.
+- `render.yaml` usa `N=1` (um proxy do Render na frente). **Não há fonte oficial do Render confirmando isso** (o domínio `render.com` não era alcançável na sessão de implementação; fóruns da comunidade dizem que o proxy acrescenta ao cabeçalho sem descartar o valor do cliente).
+- Pior caso sem fonte oficial: se houver mais proxies do que `N`, o servidor vê o IP de um proxy interno e o limite fica **estrito demais** (jogadores diferentes contam como o mesmo IP); **nunca fica forjável**, porque o valor usado é sempre um que um proxy nosso escreveu.
+
+### Como confirmar N depois do deploy (passo manual)
+
+1. No Render, adicione temporariamente a variável `LOG_CLIENT_IP=1` (o servidor passa a logar `conexão: ip=... x-forwarded-for=... peer=...` a cada conexão).
+2. Descubra seu IP público (`curl -s https://ifconfig.me`).
+3. Abra uma conexão socket.io com um valor forjado no cabeçalho:
+
+   ```sh
+   URL=https://<seu-servico>.onrender.com
+   SID=$(curl -s "$URL/socket.io/?EIO=4&transport=polling" -H "X-Forwarded-For: 6.6.6.6" | sed 's/.*"sid":"\([^"]*\)".*/\1/')
+   curl -s "$URL/socket.io/?EIO=4&transport=polling&sid=$SID" -H "X-Forwarded-For: 6.6.6.6" --data "40"
+   ```
+
+4. Nos logs do Render, a linha `conexão:` mostra o cabeçalho bruto (algo como `"6.6.6.6, <seu IP>, ..."`) e o `ip=` escolhido:
+   - `ip=` igual ao seu IP público: `N` está certo.
+   - `ip=` é um endereço interno (10.x, 172.16–31.x, 100.64.x): há mais proxies; aumente `N` até apontar para o seu IP.
+   - `ip=6.6.6.6`: `N` grande demais (não deve acontecer com `N=1`); diminua.
+5. Remova `LOG_CLIENT_IP` depois de confirmar.
+
+## Token da sessão no localStorage (item 10, aceito)
+
+O token secreto do assento fica em `localStorage` (`truco.session`). No GitHub Pages a origem é `https://raphaelwilker.github.io`, compartilhada por todos os repositórios Pages do mesmo usuário: qualquer outra página publicada nessa origem poderia ler o token. Aceitável, porque todas as páginas da origem são do mesmo dono e o token só vale para uma sala em memória (some ao reiniciar o servidor ou 5 minutos depois de a sala esvaziar). Se um dia o cliente for para um domínio próprio, o risco desaparece.
 
 ## Verificação local simulando produção
 

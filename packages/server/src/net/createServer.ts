@@ -16,8 +16,10 @@ export interface GameServerConfig extends Partial<MatchTiming> {
   shuffler?: Shuffler;
   /** See RoomRegistryDeps.maxRooms. */
   maxRooms?: number;
-  /** Use the first `x-forwarded-for` entry as the client address (default false; config.ts readConfig turns it on). */
-  trustProxy?: boolean;
+  /** Trusted reverse proxies in front of the server (default 0: the TCP peer address); see `clientIpFrom`. */
+  trustProxyHops?: number;
+  /** See GameServerOptions.logClientIp. */
+  logClientIp?: boolean;
   /** Clock for rate limits and room idleness (tests). */
   now?: () => number;
   /** Bot policy override (tests). */
@@ -55,7 +57,8 @@ export function createGameServer(opts: GameServerConfig): { port: number; close(
     nextHandDelayMs: opts.nextHandDelayMs ?? DEFAULT_NEXT_HAND_DELAY_MS,
     roomTtlMs: opts.roomTtlMs ?? DEFAULT_ROOM_TTL_MS,
     maxRooms: opts.maxRooms,
-    trustProxy: opts.trustProxy ?? false,
+    trustProxyHops: opts.trustProxyHops ?? 0,
+    logClientIp: opts.logClientIp,
     now: opts.now,
     chooseBotAction: opts.chooseBotAction,
   });

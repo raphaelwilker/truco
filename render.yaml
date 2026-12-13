@@ -13,6 +13,7 @@ services:
         value: "22"
       - key: CORS_ORIGIN
         value: https://raphaelwilker.github.io
-      # Atrás do proxy do Render o IP do cliente vem em x-forwarded-for (ver nota de deploy).
-      - key: TRUST_PROXY
-        value: "true"
+      # Proxies confiáveis na frente do servidor: o IP do cliente é o N-ésimo valor de x-forwarded-for
+      # contado da direita (o forjado à esquerda é ignorado). Confirme N após o deploy (ver nota de deploy).
+      - key: TRUST_PROXY_HOPS
+        value: "1"
