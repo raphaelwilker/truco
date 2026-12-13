@@ -1,5 +1,5 @@
 import type { Card, GameEvent, HandState, Seat, Special, Stake, Team } from './types';
-import { createDeck, manilhaFor, partnerOf, sameCard, STAKE_LADDER } from './cards';
+import { createDeck, manilhaFor, otherTeam, partnerOf, sameCard, STAKE_LADDER, teamOf } from './cards';
 import type { Shuffler } from './shuffler';
 import { seededShuffler } from './shuffler';
 import { decideHand, resolveTrick } from './rules';
@@ -13,8 +13,8 @@ export class IllegalActionError extends Error {
 
 const SEATS: Seat[] = [0, 1, 2, 3];
 const SEAT_COUNT = SEATS.length;
-export const teamOf = (seat: Seat): Team => (seat % 2) as Team;
-export const otherTeam = (team: Team): Team => (1 - team) as Team;
+/** Re-exported from cards.ts (their home, to keep rules.ts free of a cycle with this module). */
+export { otherTeam, teamOf };
 const nextSeat = (seat: Seat): Seat => ((seat + 1) % SEAT_COUNT) as Seat;
 
 /** `seat` itself when it has not folded, otherwise the next seat in play order that has not. */

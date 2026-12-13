@@ -1,6 +1,5 @@
 import type { HandResult, Play, Rank, Seat, TrickResult } from './types';
-import { cardStrength } from './cards';
-import { teamOf } from './hand';
+import { cardStrength, teamOf } from './cards';
 
 /**
  * Winner seat of a trick. When the top strength is tied between partners the team wins

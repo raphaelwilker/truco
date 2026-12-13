@@ -68,3 +68,19 @@ describe('shuffle', () => {
     expect(out.map(key).sort()).toEqual(deck.map(key).sort());
   });
 });
+
+describe('teamOf/otherTeam em cards.ts (sem ciclo rules <-> hand)', () => {
+  it('cards exporta teamOf e otherTeam; hand reexporta os mesmos', async () => {
+    const cards = await import('../src/cards');
+    const hand = await import('../src/hand');
+    expect(cards.teamOf(3)).toBe(1);
+    expect(cards.otherTeam(0)).toBe(1);
+    expect(hand.teamOf).toBe(cards.teamOf);
+    expect(hand.otherTeam).toBe(cards.otherTeam);
+  });
+  it('rules.ts nao importa hand.ts', async () => {
+    const { readFileSync } = await import('node:fs');
+    const src = readFileSync(new URL('../src/rules.ts', import.meta.url), 'utf8');
+    expect(src).not.toMatch(/from '\.\/hand'/);
+  });
+});
