@@ -513,6 +513,13 @@ describe('servidor socket.io: limites', () => {
     expect(other.socket.connected).toBe(true);
   });
 
+  it('WebSocket com Origin fora da lista e recusado; Origin permitida ou ausente conecta', async () => {
+    const strict = startServer({ corsOrigin: ['https://ok.test'] });
+    await expect(connect(strict.port, { origin: 'https://evil.test' })).rejects.toThrow();
+    expect((await connect(strict.port, { origin: 'https://ok.test' })).socket.connected).toBe(true);
+    expect((await connect(strict.port)).socket.connected).toBe(true);
+  });
+
   it('sem proxy confiavel (0), o x-forwarded-for e ignorado', async () => {
     const plain = startServer({ trustProxyHops: 0 });
     for (let i = 0; i < MAX_CONNECTIONS_PER_IP; i++) await connect(plain.port, { 'x-forwarded-for': `198.51.100.${i}` });

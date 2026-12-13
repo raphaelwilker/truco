@@ -33,6 +33,16 @@ export const DEFAULT_ROOM_TTL_MS = 5 * 60 * 1000;
 /** Largest socket.io message accepted; bigger ones close that connection only. */
 export const MAX_MESSAGE_BYTES = 10 * 1024;
 
+/**
+ * Whether a handshake from `origin` may connect. CORS headers only bind browsers on HTTP polling; a WebSocket
+ * upgrade carries `Origin` but is not checked by CORS, so it is checked here. No `Origin` (not a browser) passes.
+ */
+export function originAllowed(origin: string | undefined, allowed: string | string[]): boolean {
+  if (origin === undefined || origin === '') return true;
+  const list = Array.isArray(allowed) ? allowed : [allowed];
+  return list.includes('*') || list.includes(origin);
+}
+
 /** HTTP server with `GET /healthz` and the game's socket.io endpoint. Port `0` picks a free port. */
 export function createGameServer(opts: GameServerConfig): { port: number; close(): Promise<void> } {
   const http = createHttpServer((req, res) => {
@@ -47,6 +57,7 @@ export function createGameServer(opts: GameServerConfig): { port: number; close(
   });
   const io = new Server<ClientToServerEvents, ServerToClientEvents>(http, {
     cors: { origin: opts.corsOrigin },
+    allowRequest: (req, callback) => callback(null, originAllowed(req.headers.origin, opts.corsOrigin)),
     maxHttpBufferSize: MAX_MESSAGE_BYTES,
   });
   const game = new GameServer(io, {
