@@ -15,7 +15,7 @@ const ROW = { x: 640, w: 620, h: 52 } as const;
 export class LobbyScene extends Phaser.Scene {
   private session!: NetworkSession;
   private dynamic: Phaser.GameObjects.GameObject[] = [];
-  private leaving = false;
+  private exiting = false;
   private starting = false;
   private statusText!: Phaser.GameObjects.Text;
 
@@ -26,7 +26,7 @@ export class LobbyScene extends Phaser.Scene {
   create(data: OnlineSceneData): void {
     this.session = data.session;
     this.dynamic = [];
-    this.leaving = false;
+    this.exiting = false;
     this.starting = false;
     if (import.meta.env.DEV) (window as unknown as { __trucoScene: string }).__trucoScene = 'Lobby';
     new TableBackground(this);
@@ -50,14 +50,14 @@ export class LobbyScene extends Phaser.Scene {
   }
 
   private openTable(): void {
-    if (this.leaving) return;
-    this.leaving = true;
+    if (this.exiting) return;
+    this.exiting = true;
     startOnlineTable(this, this.session);
   }
 
   private leave(): void {
-    if (this.leaving) return;
-    this.leaving = true;
+    if (this.exiting) return;
+    this.exiting = true;
     leaveToMenu(this, this.session);
   }
 
