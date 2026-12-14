@@ -43,6 +43,8 @@ const MATCH_TIMEOUT_MS = 30_000;
 const FULL_MATCH_TEST_TIMEOUT_MS = 60_000;
 /** The name length named in the plan's review focus: far above the 100-character input limit. */
 const HUGE_NAME_LENGTH = 10_000;
+/** A short time limit, so an idle human runs out of time quickly. */
+const SHORT_TURN_TIMEOUT_MS = 50;
 
 const servers: Array<{ close(): Promise<void> }> = [];
 const clients: Client[] = [];
@@ -351,6 +353,18 @@ describe('servidor socket.io: partida', () => {
       spy.mockRestore();
     }
   }, FULL_MATCH_TEST_TIMEOUT_MS);
+});
+
+describe('servidor socket.io: tempo limite da vez', () => {
+  it('humano conectado parado: o bot age por ele e todos recebem o update com timedOut', async () => {
+    const server = startServer({ turnTimeoutMs: SHORT_TURN_TIMEOUT_MS });
+    const { clients: cs } = await roomWith(server.port, 1);
+    const [a, b] = cs as [Client, Client];
+    expect((await a.emit('startMatch')).ok).toBe(true);
+    await waitFor(() => a.updates.some((u) => u.timedOut === 0));
+    await waitFor(() => b.updates.some((u) => u.timedOut === 0));
+    expect(lastState(a)!.seats[0]!.connected).toBe(true);
+  });
 });
 
 describe('servidor socket.io: reconexao', () => {
