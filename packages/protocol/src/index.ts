@@ -1,4 +1,4 @@
-import type { GameEvent, PlayerView, Seat } from '@truco/engine';
+import type { GameEvent, PlayerView, Seat, Suit } from '@truco/engine';
 
 /**
  * Stable reason codes on failed acks, so the client can decide without reading the (pt-BR) message.
@@ -64,6 +64,12 @@ export interface ChatMessage {
   mine: boolean;
 }
 
+/** A partner's secret signal: "I hold the manilha of this suit". Sent only to the sender's partner. */
+export interface SignalMessage {
+  from: Seat;
+  suit: Suit;
+}
+
 type JoinAck = (a: Ack<{ code: string; token: string; seat: Seat }>) => void;
 
 export interface ClientToServerEvents {
@@ -75,6 +81,7 @@ export interface ClientToServerEvents {
   rematch(ack: (a: Ack) => void): void;
   action(p: { action: unknown }, ack: (a: Ack) => void): void;
   chat(p: { text: string }, ack: (a: Ack) => void): void;
+  signal(p: { suit: Suit }, ack: (a: Ack) => void): void;
 }
 
 export interface ServerToClientEvents {
@@ -83,4 +90,5 @@ export interface ServerToClientEvents {
   chat(m: ChatMessage): void;
   /** The room's recent chat, sent after createRoom/joinRoom/rejoin. */
   chatHistory(messages: ChatMessage[]): void;
+  signal(m: SignalMessage): void;
 }

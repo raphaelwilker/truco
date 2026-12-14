@@ -1,7 +1,7 @@
 import { afterEach, expect } from 'vitest';
 import { io as ioClient, type Socket } from 'socket.io-client';
 import type { Action, PlayerView, Seat } from '@truco/engine';
-import type { ChatMessage, GameUpdate, RoomStateMessage } from '@truco/protocol';
+import type { ChatMessage, GameUpdate, RoomStateMessage, SignalMessage } from '@truco/protocol';
 import { createGameServer } from '../src/net/createServer';
 import { TOO_MANY_MESSAGES } from '../src/messages';
 import { sequenceShuffler } from './helpers';
@@ -19,6 +19,7 @@ export interface Client {
   states: RoomStateMessage[];
   chats: ChatMessage[];
   histories: ChatMessage[][];
+  signals: SignalMessage[];
   /** Every message received, serialized, to look for leaked tokens. */
   raw: string[];
   disconnected: boolean;
@@ -65,6 +66,7 @@ export async function connect(port: number): Promise<Client> {
     states: [],
     chats: [],
     histories: [],
+    signals: [],
     raw: [],
     disconnected: false,
     emit: (event, ...args) => socket.timeout(ACK_TIMEOUT_MS).emitWithAck(event, ...args) as Promise<AckResult>,
@@ -78,6 +80,7 @@ export async function connect(port: number): Promise<Client> {
   record('roomState', c.states);
   record('chat', c.chats);
   record('chatHistory', c.histories);
+  record('signal', c.signals);
   socket.on('disconnect', () => {
     c.disconnected = true;
   });

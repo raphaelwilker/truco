@@ -1,6 +1,6 @@
 import { randomBytes, randomInt } from 'node:crypto';
 import type { Server, Socket } from 'socket.io';
-import { mulberry32, type Seat, type Shuffler } from '@truco/engine';
+import { mulberry32, partnerOf, SUIT_ORDER, type Seat, type Shuffler, type Suit } from '@truco/engine';
 import type { Ack, ClientToServerEvents, GameUpdate, ServerToClientEvents } from '@truco/protocol';
 import type { Room } from '../rooms/Room';
 import { ChatLog, cleanChatText, toChatMessage } from '../rooms/ChatLog';
@@ -17,11 +17,14 @@ import {
   FIELD_TEXT,
   INTERNAL_ERROR,
   INVALID_SESSION,
+  INVALID_SIGNAL,
   INVALID_TEXT,
   MATCH_NOT_RUNNING,
+  NO_HAND_IN_PROGRESS,
   NOT_IN_ROOM,
   ROOM_GONE,
   ROOM_NOT_FOUND,
+  SIGNAL_TOO_FAST,
   TOO_MANY_ATTEMPTS,
   TOO_MANY_MESSAGES,
   failureCode,
@@ -82,6 +85,9 @@ export const MAX_FAILED_ATTEMPTS_PER_MINUTE = 30;
 /** Chat messages per person (seat token, so reconnecting does not reset it) per window. */
 const CHAT_PER_WINDOW = 1;
 const CHAT_WINDOW_MS = 1000;
+/** Partner signals per person (seat token) per window. */
+const SIGNALS_PER_WINDOW = 1;
+const SIGNAL_WINDOW_MS = 2000;
 const ATTEMPT_WINDOW_MS = 60_000;
 /** Events whose failures count toward the per-IP guessing limit (room codes and tokens). */
 const GUARDED_EVENTS = new Set(['joinRoom', 'rejoin']);
@@ -102,6 +108,8 @@ function defer(label: string, fn: () => void): void {
     }
   });
 }
+
+const isSuit = (v: unknown): v is Suit => typeof v === 'string' && (SUIT_ORDER as readonly string[]).includes(v);
 
 /** socket.io passes the ack callback last; the payload, when present, comes first. */
 function splitPayloadAndAck(args: unknown[]): { payload: unknown; ack: AckCallback | null } {
@@ -125,6 +133,7 @@ export class GameServer {
   private readonly messages: SlidingWindowCounter; // per socket.id
   private readonly failedAttempts: SlidingWindowCounter; // per client address
   private readonly chatSent: SlidingWindowCounter; // per seat token
+  private readonly signalsSent: SlidingWindowCounter; // per seat token
   private readonly now: () => number;
   private cancelSweep: (() => void) | null = null;
   private closed = false;
@@ -142,6 +151,7 @@ export class GameServer {
     this.messages = new SlidingWindowCounter(MESSAGE_WINDOW_MS, now);
     this.failedAttempts = new SlidingWindowCounter(ATTEMPT_WINDOW_MS, now);
     this.chatSent = new SlidingWindowCounter(CHAT_WINDOW_MS, now);
+    this.signalsSent = new SlidingWindowCounter(SIGNAL_WINDOW_MS, now);
     io.use((socket, next) => this.connections.admit(socket, next));
     io.on('connection', (socket) => this.onConnection(socket));
     this.armSweep();
@@ -170,6 +180,7 @@ export class GameServer {
       for (const code of this.registry.sweep()) this.dropRoom(code);
       this.failedAttempts.prune();
       this.chatSent.prune();
+      this.signalsSent.prune();
     } catch (e) {
       console.error('GameServer: sweep failed:', describeError(e));
     }
@@ -206,6 +217,7 @@ export class GameServer {
     on('rematch', () => this.rematch(socket));
     on('action', (p) => this.action(socket, p));
     on('chat', (p) => this.chat(socket, requireObject(p)));
+    on('signal', (p) => this.signal(socket, requireObject(p)));
     socket.on('disconnect', () => {
       try {
         this.detach(socket);
@@ -366,6 +378,29 @@ export class GameServer {
     entry.chat.add(line);
     for (const [token, s] of entry.sockets) s.emit('chat', toChatMessage(line, token));
     return { ok: true };
+  }
+
+  /**
+   * A secret signal to the sender's partner, during a hand (on the sender's turn or not). A partner who is a bot or
+   * disconnected gets nothing, and the sender still gets ok: the signal is simply lost, as at a real table.
+   */
+  private signal(socket: IoSocket, p: Record<string, unknown>): HandlerResult {
+    const { entry, binding } = this.requireBinding(socket);
+    const seat = entry.room.seatOf(binding.token);
+    if (seat === null) throw new BadInput(NOT_IN_ROOM);
+    if (entry.room.phase !== 'playing' || !entry.runner?.handInProgress) return { ok: false, reason: NO_HAND_IN_PROGRESS };
+    const suit = p.suit;
+    if (!isSuit(suit)) return { ok: false, reason: INVALID_SIGNAL };
+    if (!this.signalsSent.tryRecord(binding.token, SIGNALS_PER_WINDOW)) return { ok: false, reason: SIGNAL_TOO_FAST };
+    this.sendSignal(entry, partnerOf(seat), seat, suit);
+    return { ok: true };
+  }
+
+  /** Delivers a signal to `to` only, and only while that seat is a connected human. */
+  private sendSignal(entry: RoomEntry, to: Seat, from: Seat, suit: Suit): void {
+    const info = entry.room.snapshot().seats[to];
+    if (info?.kind !== 'human' || !info.connected) return;
+    this.socketForSeat(entry, to)?.emit('signal', { from, suit });
   }
 
   /** After the ack: the room's recent chat to the socket that just took `token`'s seat. */

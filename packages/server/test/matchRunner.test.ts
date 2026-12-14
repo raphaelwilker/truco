@@ -732,3 +732,29 @@ describe('realScheduler', () => {
     spy.mockRestore();
   });
 });
+
+describe('MatchRunner: handInProgress', () => {
+  it('falso antes de start, verdadeiro durante a mao, falso em handOver, matchOver e depois de stop', () => {
+    const { runner, runUntil } = setup({ humans: [] });
+    expect(runner.handInProgress).toBe(false);
+    runner.start();
+    expect(runner.handInProgress).toBe(true);
+    runUntil(() => runner.phase === 'handOver', 1_000_000, 10);
+    expect(runner.handInProgress).toBe(false);
+    runUntil(() => runner.phase === 'inHand', 1_000_000, 10);
+    expect(runner.handInProgress).toBe(true);
+    runUntil(() => runner.phase === 'matchOver', MATCH_WITH_TIMEOUTS_MAX_MS);
+    expect(runner.handInProgress).toBe(false);
+    const other = setup({ humans: [0] }).runner;
+    other.start();
+    other.stop();
+    expect(other.handInProgress).toBe(false);
+  });
+
+  it('verdadeiro na decisao da mao de onze', () => {
+    const { runner, runUntil } = setup({ humans: [], seed: ELEVEN_FOR_TEAM0_SEED });
+    runner.start();
+    runUntil(() => runner.phase === 'elevenDecision', MATCH_WITH_TIMEOUTS_MAX_MS, 10);
+    expect(runner.handInProgress).toBe(true);
+  });
+});

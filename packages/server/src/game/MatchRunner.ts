@@ -119,6 +119,12 @@ export class MatchRunner {
     return this.state.phase;
   }
 
+  /** Whether a hand is being played now (cards dealt and not yet decided), on a running match. */
+  get handInProgress(): boolean {
+    const phase = this.state.phase;
+    return this.started && !this.stopped && (phase === 'inHand' || phase === 'elevenDecision');
+  }
+
   /** Emits the first hand to everyone and starts the automatic steps. Only the first call does anything. */
   start(): void {
     if (this.started || this.stopped) return;
