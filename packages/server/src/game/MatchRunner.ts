@@ -255,8 +255,7 @@ export class MatchRunner {
       this.cancelTimer = null;
       this.planKey = null;
       try {
-        if (plan.kind === 'nextHand') this.apply({ type: 'nextHand' });
-        else this.botStep(plan.seats, plan.kind === 'timeout');
+        this.runPlan(plan);
       } catch (e) {
         this.fail(e);
       }
@@ -274,22 +273,40 @@ export class MatchRunner {
     }
   }
 
-  /** The bot acts for the first of `seats` that can; `timedOut` marks it as acting for a human out of time. */
-  private botStep(seats: Seat[], timedOut: boolean): void {
-    const choose = this.opts.chooseBotAction ?? chooseAction;
-    for (const seat of seats) {
-      const view = viewFor(this.state, seat);
-      const action = choose(view, this.opts.botRng);
-      if (action && isLegal(view.legal, action) && this.apply(action, timedOut ? seat : undefined)) return;
+  private runPlan(plan: Plan): void {
+    switch (plan.kind) {
+      case 'nextHand':
+        this.apply({ type: 'nextHand' });
+        return;
+      case 'bot':
+        this.botStep(plan.seats);
+        return;
+      case 'timeout':
+        this.timeoutStep(plan.seats);
+        return;
     }
-    if (timedOut) {
-      // The humans can still act; give them a fresh time limit rather than retrying at once.
-      console.error('MatchRunner: no bot could act for a timed-out seat; starting a new time limit');
-      this.deadline.restart();
-      this.schedule();
-      return;
-    }
+  }
+
+  /** A bot acts for the first of `seats` that can. */
+  private botStep(seats: Seat[]): void {
+    if (seats.some((seat) => this.tryBotAction(seat))) return;
     console.error('MatchRunner: no bot could act; no further automatic step scheduled');
+  }
+
+  /** The humans' time ran out: the bot acts once for the first of `seats` that can, or they get a new time limit. */
+  private timeoutStep(seats: Seat[]): void {
+    if (seats.some((seat) => this.tryBotAction(seat, seat))) return;
+    // The humans can still act; give them a fresh time limit rather than retrying at once.
+    console.error('MatchRunner: no bot could act for a timed-out seat; starting a new time limit');
+    this.deadline.restart();
+    this.schedule();
+  }
+
+  /** The bot's choice for `seat`, applied if legal; `timedOutSeat` marks it as acting for a human out of time. */
+  private tryBotAction(seat: Seat, timedOutSeat?: Seat): boolean {
+    const view = viewFor(this.state, seat);
+    const action = (this.opts.chooseBotAction ?? chooseAction)(view, this.opts.botRng);
+    return action !== null && isLegal(view.legal, action) && this.apply(action, timedOutSeat);
   }
 
   private clearTimer(): void {
