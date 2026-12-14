@@ -25,6 +25,9 @@ import { sequenceShuffler } from './helpers';
 const BOT_DELAY = 100;
 const PARTNER_WAIT = 10000;
 const NEXT_HAND = 500;
+const TURN_TIMEOUT = 30_000;
+/** With every seat played by bots, this seed reaches a mão de onze for team 0 within the first match. */
+const ELEVEN_FOR_TEAM0_SEED = 4;
 
 type Emitted = { seat: Seat; update: GameUpdate };
 
@@ -32,6 +35,8 @@ interface SetupOptions {
   humans?: Seat[];
   disconnected?: Seat[];
   seed?: number;
+  /** Off (0) unless a test turns it on, so connected humans may wait forever as before. */
+  turnTimeoutMs?: number;
   chooseBotAction?: BotPolicy;
   onError?: (e: unknown) => void;
 }
@@ -51,6 +56,7 @@ function setup(opts: SetupOptions = {}) {
     botDelayMs: BOT_DELAY,
     partnerWaitMs: PARTNER_WAIT,
     nextHandDelayMs: NEXT_HAND,
+    turnTimeoutMs: opts.turnTimeoutMs ?? 0,
     isHuman: (s) => humans.has(s),
     isConnected: (s) => connected[s],
     emit: (seat, update) => emits.push({ seat, update }),
@@ -424,6 +430,111 @@ describe('MatchRunner: resposta de truco', () => {
   });
 });
 
+/** Updates (as seen by seat 0) made by the bot for a timed-out human. */
+const timedOutUpdates = (emits: Emitted[]) => emits.filter((e) => e.seat === 0 && e.update.timedOut !== undefined);
+
+describe('MatchRunner: tempo limite da vez', () => {
+  it('humano conectado parado: aos turnTimeoutMs o bot joga uma vez por ele, com a marca timedOut', () => {
+    const { runner, sched, emits } = setup({ humans: [0], turnTimeoutMs: TURN_TIMEOUT });
+    runner.start();
+    expect(runner.viewFor(0).turn).toBe(0);
+    const n = emits.length;
+    sched.advance(TURN_TIMEOUT - 1);
+    expect(emits.length).toBe(n);
+    sched.advance(1);
+    const late = emits.slice(n);
+    expect(late.map((e) => e.update.timedOut)).toEqual([0, 0, 0, 0]);
+    expect(late.some((e) => e.update.events.some((ev) => 'seat' in ev && ev.seat === 0))).toBe(true);
+    expect(runner.viewFor(0).turn).not.toBe(0);
+
+    const m = emits.length;
+    sched.advance(BOT_DELAY); // os bots seguem no ritmo normal, sem a marca
+    expect(emits.length).toBeGreaterThan(m);
+    expect(emits.slice(m).every((e) => e.update.timedOut === undefined)).toBe(true);
+  });
+
+  it('humano age antes do prazo: nada automatico; o proximo humano ganha prazo cheio', () => {
+    const { runner, sched, emits } = setup({ humans: [0, 1], turnTimeoutMs: TURN_TIMEOUT });
+    runner.start();
+    sched.advance(TURN_TIMEOUT - 1);
+    expect(runner.submit(0, firstPlay(runner.viewFor(0)))).toEqual({ ok: true });
+    expect(runner.viewFor(1).turn).toBe(1);
+    const n = emits.length;
+    sched.advance(TURN_TIMEOUT - 1);
+    expect(emits.length).toBe(n);
+    sched.advance(1);
+    expect(timedOutUpdates(emits).map((e) => e.update.timedOut)).toEqual([1]);
+  });
+
+  it('conexao de outro assento mudando nao reinicia o prazo', () => {
+    const { runner, sched, emits, setConnected } = setup({ humans: [0, 1], turnTimeoutMs: TURN_TIMEOUT });
+    runner.start();
+    sched.advance(TURN_TIMEOUT / 2);
+    setConnected(1, false);
+    setConnected(1, true);
+    const n = emits.length;
+    sched.advance(TURN_TIMEOUT / 2 - 1);
+    expect(emits.length).toBe(n);
+    sched.advance(1);
+    expect(timedOutUpdates(emits).map((e) => e.update.timedOut)).toEqual([0]);
+  });
+
+  it('humano desconectado segue com o bot apos botDelayMs, sem a marca', () => {
+    const { runner, sched, emits } = setup({ humans: [0], disconnected: [0], turnTimeoutMs: TURN_TIMEOUT });
+    runner.start();
+    sched.advance(BOT_DELAY);
+    expect(runner.viewFor(0).turn).not.toBe(0);
+    expect(timedOutUpdates(emits)).toHaveLength(0);
+  });
+
+  it('turnTimeoutMs 0 desliga: o humano conectado pode esperar sem limite', () => {
+    const { runner, sched, emits } = setup({ humans: [0], turnTimeoutMs: 0 });
+    runner.start();
+    const n = emits.length;
+    sched.advance(1_000_000);
+    expect(emits.length).toBe(n);
+    expect(sched.pending).toBe(0);
+  });
+
+  it('truco para dupla so de humanos conectados: aos turnTimeoutMs o bot responde pelo assento seguinte ao que pediu', () => {
+    const ctx = setup({ humans: [0, 1, 2], turnTimeoutMs: TURN_TIMEOUT });
+    trucoToTeam0(ctx);
+    const n = ctx.emits.length;
+    ctx.sched.advance(TURN_TIMEOUT - 1);
+    expect(ctx.emits.length).toBe(n);
+    expect(ctx.runner.viewFor(0).pendingBet?.requester).toBe(1);
+    ctx.sched.advance(1);
+    expect(answeredBy2(ctx.runner.viewFor(0))).toBe(true);
+    expect(timedOutUpdates(ctx.emits).map((e) => e.update.timedOut)).toEqual([2]);
+  });
+
+  it('dupla com humano e bot: o parceiro bot ainda responde aos partnerWaitMs', () => {
+    const ctx = setup({ humans: [0, 1], turnTimeoutMs: TURN_TIMEOUT });
+    trucoToTeam0(ctx);
+    const n = ctx.emits.length;
+    ctx.sched.advance(PARTNER_WAIT - 1);
+    expect(ctx.emits.length).toBe(n);
+    ctx.sched.advance(1);
+    expect(answeredBy2(ctx.runner.viewFor(0))).toBe(true);
+    expect(timedOutUpdates(ctx.emits)).toHaveLength(0);
+  });
+
+  it('mao de onze para dupla de humanos conectados: aos turnTimeoutMs o bot decide por ela', () => {
+    const ctx = setup({ humans: [0, 2], disconnected: [0, 2], turnTimeoutMs: TURN_TIMEOUT, seed: ELEVEN_FOR_TEAM0_SEED });
+    const { runner, sched, emits, setConnected, runUntil } = ctx;
+    runner.start();
+    runUntil(() => runner.phase === 'elevenDecision' && runner.viewFor(0).legal.length > 0);
+    setConnected(0, true);
+    setConnected(2, true);
+    const n = emits.length;
+    sched.advance(TURN_TIMEOUT - 1);
+    expect(emits.length).toBe(n);
+    sched.advance(1);
+    expect(runner.phase).not.toBe('elevenDecision');
+    expect(timedOutUpdates(emits).map((e) => e.update.timedOut)).toEqual([0]);
+  });
+});
+
 describe('MatchRunner: restart, fim e stop', () => {
   it('restart zera placar e emite nova mao a todos', () => {
     const { runner, sched, emits, runUntil } = setup();
@@ -487,6 +598,7 @@ describe('MatchRunner: restart, fim e stop', () => {
       botDelayMs: BOT_DELAY,
       partnerWaitMs: PARTNER_WAIT,
       nextHandDelayMs: NEXT_HAND,
+      turnTimeoutMs: 0,
       isHuman: () => true,
       isConnected: () => true,
       emit: (seat) => {

@@ -6,6 +6,7 @@ import {
   isLegal,
   parseAction,
   reduce,
+  SEAT_COUNT,
   SEATS,
   teamOf,
   viewFor,
@@ -35,6 +36,11 @@ export interface MatchTiming {
   partnerWaitMs: number;
   /** Between the end of a hand and the next deal. */
   nextHandDelayMs: number;
+  /**
+   * How long a connected human (or an all-human team, for a bet/eleven answer) has to act before the bot acts once
+   * in their place; 0 = no limit.
+   */
+  turnTimeoutMs: number;
 }
 
 export interface RunnerOptions extends MatchTiming {
@@ -52,13 +58,25 @@ export interface RunnerOptions extends MatchTiming {
 
 export type SubmitResult = Ack;
 
-/** The next automatic step: a `nextHand`, or a bot acting for one of `seats`. */
-type Plan = { kind: 'nextHand'; delay: number } | { kind: 'bot'; seats: Seat[]; delay: number };
+/**
+ * The next automatic step: a `nextHand`, a bot acting for one of `seats`, or the bot acting for the first of `seats`
+ * that can (connected humans) once their time ran out.
+ */
+type Plan = { kind: 'nextHand'; delay: number } | { kind: 'bot' | 'timeout'; seats: Seat[]; delay: number };
 
 /** Identifies a plan for one state version, so rescheduling the same plan keeps its running timer. */
 function planKey(plan: Plan, version: number): string {
-  const seats = plan.kind === 'bot' ? plan.seats.join(',') : '';
+  const seats = plan.kind === 'nextHand' ? '' : plan.seats.join(',');
   return `${version}|${plan.kind}|${plan.delay}|${seats}`;
+}
+
+/**
+ * The seats of `team` in the order they would answer: for a bet, starting right after `requester` (the next to play
+ * in the turn order); for an eleven decision (no requester), in seat order.
+ */
+function answerOrder(team: Team, requester: Seat | null): Seat[] {
+  const first = requester === null ? 0 : requester + 1;
+  return SEATS.map((_, i) => ((first + i) % SEAT_COUNT) as Seat).filter((seat) => teamOf(seat) === team);
 }
 
 /**
@@ -143,7 +161,8 @@ export class MatchRunner {
     this.schedule();
   }
 
-  private apply(action: Action): boolean {
+  /** `timedOut`: the seat whose time ran out, when the bot is acting in its place. */
+  private apply(action: Action, timedOut?: Seat): boolean {
     if (this.stopped) return false;
     let r: { state: MatchState; events: GameEvent[] };
     try {
@@ -156,13 +175,14 @@ export class MatchRunner {
     this.version++;
     // Schedule first: whatever an emit does, the next automatic step is already queued.
     this.schedule();
-    this.broadcast(r.events);
+    this.broadcast(r.events, timedOut);
     return true;
   }
 
-  private broadcast(events: GameEvent[]): void {
+  private broadcast(events: GameEvent[], timedOut?: Seat): void {
     for (const seat of SEATS) {
-      const update = { view: viewFor(this.state, seat), events: events.map((e) => filterEvent(e, seat)) };
+      const update: GameUpdate = { view: viewFor(this.state, seat), events: events.map((e) => filterEvent(e, seat)) };
+      if (timedOut !== undefined) update.timedOut = timedOut;
       try {
         this.opts.emit(seat, update);
       } catch (e) {
@@ -183,25 +203,39 @@ export class MatchRunner {
     const hand = state.hand;
     if (!hand) return null;
     const answeringTeam = state.phase === 'elevenDecision' ? state.elevenTeam : (hand.pendingBet?.toTeam ?? null);
-    if (answeringTeam !== null) return this.planTeamAnswer(hand, answeringTeam);
+    if (answeringTeam !== null) return this.planTeamAnswer(hand, answeringTeam, hand.pendingBet?.requester ?? null);
     if (state.phase !== 'inHand' || hand.result.status !== 'pending') return null;
     return this.planTurn(hand);
   }
 
-  /** A bet or eleven decision waits on `team`: its bots answer, after `partnerWaitMs` if a teammate is human. */
-  private planTeamAnswer(hand: HandState, team: Team): Plan | null {
+  /**
+   * A bet or eleven decision waits on `team`: its bots answer, after `partnerWaitMs` if a teammate is human. With
+   * only connected humans able to answer, the bot answers for the team once their time runs out.
+   */
+  private planTeamAnswer(hand: HandState, team: Team, requester: Seat | null): Plan | null {
     // Any seat of the team still in the hand may answer; a folded seat cannot.
     const seatsInHand = SEATS.filter((seat) => teamOf(seat) === team && !hand.folded[seat]);
     const botSeats = seatsInHand.filter((seat) => this.botControlled(seat) && this.viewFor(seat).legal.length > 0);
-    if (botSeats.length === 0) return null;
     const humanCanAnswer = seatsInHand.some((seat) => !this.botControlled(seat));
-    return { kind: 'bot', seats: botSeats, delay: humanCanAnswer ? this.opts.partnerWaitMs : this.opts.botDelayMs };
+    if (botSeats.length > 0) {
+      return { kind: 'bot', seats: botSeats, delay: humanCanAnswer ? this.opts.partnerWaitMs : this.opts.botDelayMs };
+    }
+    const humansInOrder = answerOrder(team, requester).filter(
+      (seat) => seatsInHand.includes(seat) && this.viewFor(seat).legal.length > 0,
+    );
+    return this.planTimeout(humansInOrder);
   }
 
-  /** The seat to play is a bot (or a disconnected human): it plays after `botDelayMs`. */
+  /** The seat to play is a bot (or a disconnected human) and plays after `botDelayMs`; a connected human has a time limit. */
   private planTurn(hand: HandState): Plan | null {
-    if (!this.botControlled(hand.turn)) return null;
+    if (!this.botControlled(hand.turn)) return this.planTimeout([hand.turn]);
     return { kind: 'bot', seats: [hand.turn], delay: this.opts.botDelayMs };
+  }
+
+  /** The bot acts for the first of `seats` (connected humans) once `turnTimeoutMs` passes, unless that is off. */
+  private planTimeout(seats: Seat[]): Plan | null {
+    if (this.opts.turnTimeoutMs === 0 || seats.length === 0) return null;
+    return { kind: 'timeout', seats, delay: this.opts.turnTimeoutMs };
   }
 
   /** Recomputes the next automatic step. An identical plan for the same state keeps its running timer. */
@@ -218,7 +252,7 @@ export class MatchRunner {
       this.planKey = null;
       try {
         if (plan.kind === 'nextHand') this.apply({ type: 'nextHand' });
-        else this.botStep(plan.seats);
+        else this.botStep(plan.seats, plan.kind === 'timeout');
       } catch (e) {
         this.fail(e);
       }
@@ -236,12 +270,13 @@ export class MatchRunner {
     }
   }
 
-  private botStep(seats: Seat[]): void {
+  /** The bot acts for the first of `seats` that can; `timedOut` marks it as acting for a human out of time. */
+  private botStep(seats: Seat[], timedOut: boolean): void {
     const choose = this.opts.chooseBotAction ?? chooseAction;
     for (const seat of seats) {
       const view = viewFor(this.state, seat);
       const action = choose(view, this.opts.botRng);
-      if (action && isLegal(view.legal, action) && this.apply(action)) return;
+      if (action && isLegal(view.legal, action) && this.apply(action, timedOut ? seat : undefined)) return;
     }
     console.error('MatchRunner: no bot could act; no further automatic step scheduled');
   }
