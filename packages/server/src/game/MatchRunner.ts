@@ -92,6 +92,8 @@ export class MatchRunner {
   private version = 0;
   private cancelTimer: (() => void) | null = null;
   private planKey: string | null = null;
+  /** When the time limit of the current state (`version`) ends; fixed so reconnecting never extends it. */
+  private deadline: { version: number; at: number } | null = null;
 
   constructor(private readonly opts: RunnerOptions) {
     const m = this.newMatch();
@@ -232,10 +234,17 @@ export class MatchRunner {
     return { kind: 'bot', seats: [hand.turn], delay: this.opts.botDelayMs };
   }
 
-  /** The bot acts for the first of `seats` (connected humans) once `turnTimeoutMs` passes, unless that is off. */
+  /** The bot acts for the first of `seats` (connected humans) when this state's time limit ends, unless that is off. */
   private planTimeout(seats: Seat[]): Plan | null {
     if (this.opts.turnTimeoutMs === 0 || seats.length === 0) return null;
-    return { kind: 'timeout', seats, delay: this.opts.turnTimeoutMs };
+    const now = this.opts.scheduler.now();
+    return { kind: 'timeout', seats, delay: Math.max(0, this.deadlineFor(now) - now) };
+  }
+
+  /** The time limit of the current state: set the first time it is asked for, then kept until the state changes. */
+  private deadlineFor(now: number): number {
+    if (this.deadline?.version !== this.version) this.deadline = { version: this.version, at: now + this.opts.turnTimeoutMs };
+    return this.deadline.at;
   }
 
   /** Recomputes the next automatic step. An identical plan for the same state keeps its running timer. */

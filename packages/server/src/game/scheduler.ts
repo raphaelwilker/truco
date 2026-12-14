@@ -2,6 +2,8 @@
 export interface Scheduler {
   /** Runs `fn` after `ms`; returns a function that cancels it. */
   setTimeout(fn: () => void, ms: number): () => void;
+  /** Current time in ms, on the same clock as `setTimeout`. */
+  now(): number;
 }
 
 export const realScheduler: Scheduler = {
@@ -16,6 +18,7 @@ export const realScheduler: Scheduler = {
     }, ms);
     return () => clearTimeout(handle);
   },
+  now: () => Date.now(),
 };
 
 /** Error text for logs: message and stack only, never the thrown value's payload. */

@@ -479,6 +479,20 @@ describe('MatchRunner: tempo limite da vez', () => {
     expect(timedOutUpdates(emits).map((e) => e.update.timedOut)).toEqual([0]);
   });
 
+  it('cair e voltar durante a propria vez nao renova o prazo', () => {
+    const { runner, sched, emits, setConnected } = setup({ humans: [0], turnTimeoutMs: TURN_TIMEOUT });
+    runner.start();
+    sched.advance(TURN_TIMEOUT - 2 * BOT_DELAY);
+    setConnected(0, false);
+    sched.advance(BOT_DELAY / 2); // volta antes de o bot jogar por ele
+    setConnected(0, true);
+    const n = emits.length;
+    sched.advance(BOT_DELAY + BOT_DELAY / 2 - 1);
+    expect(emits.length).toBe(n);
+    sched.advance(1);
+    expect(timedOutUpdates(emits).map((e) => e.update.timedOut)).toEqual([0]);
+  });
+
   it('humano desconectado segue com o bot apos botDelayMs, sem a marca', () => {
     const { runner, sched, emits } = setup({ humans: [0], disconnected: [0], turnTimeoutMs: TURN_TIMEOUT });
     runner.start();
@@ -505,6 +519,21 @@ describe('MatchRunner: tempo limite da vez', () => {
     expect(ctx.runner.viewFor(0).pendingBet?.requester).toBe(1);
     ctx.sched.advance(1);
     expect(answeredBy2(ctx.runner.viewFor(0))).toBe(true);
+    expect(timedOutUpdates(ctx.emits).map((e) => e.update.timedOut)).toEqual([2]);
+  });
+
+  it('parceiro cai e volta durante o prazo do truco: o prazo da dupla nao e renovado', () => {
+    const ctx = setup({ humans: [0, 1, 2], turnTimeoutMs: TURN_TIMEOUT });
+    trucoToTeam0(ctx);
+    const remaining = 2 * BOT_DELAY;
+    ctx.sched.advance(TURN_TIMEOUT - remaining);
+    ctx.setConnected(2, false); // o bot do 2 so responderia aos partnerWaitMs
+    ctx.sched.advance(remaining / 2);
+    ctx.setConnected(2, true);
+    const n = ctx.emits.length;
+    ctx.sched.advance(remaining / 2 - 1);
+    expect(ctx.emits.length).toBe(n);
+    ctx.sched.advance(1);
     expect(timedOutUpdates(ctx.emits).map((e) => e.update.timedOut)).toEqual([2]);
   });
 
