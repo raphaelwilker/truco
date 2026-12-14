@@ -1,6 +1,16 @@
 import { io, type Socket } from 'socket.io-client';
-import type { Action, Seat } from '@truco/engine';
-import type { Ack, ClientToServerEvents, FailureCode, GameUpdate, RoomStateMessage, ServerToClientEvents } from '@truco/protocol';
+import type { Action, Seat, Suit } from '@truco/engine';
+import type {
+  Ack,
+  ChatMessage,
+  ClientToServerEvents,
+  FailureCode,
+  GameUpdate,
+  RoomStateMessage,
+  ServerToClientEvents,
+  SignalMessage,
+} from '@truco/protocol';
+import { ChatState } from './ChatState';
 import { ACK_TIMEOUT_MS, NetworkTransport, type TransportLink } from './NetworkTransport';
 import { LOST_CONNECTION, NOT_CONNECTED, NO_ANSWER, isConnectionFailure } from './connectionErrors';
 import { Listeners } from './listeners';
@@ -79,6 +89,8 @@ export class NetworkSession implements TransportLink {
   seat: Seat | null = null;
   /** The latest `roomState` (scenes opened later read the room from here). */
   lastRoom: RoomStateMessage | null = null;
+  /** The room chat (kept across scenes; emptied on `leave`). */
+  readonly chat = new ChatState();
   private _status: SessionStatus = { kind: 'online' };
   /** The room this session holds a seat in, so a dropped connection can `rejoin` it. */
   private membership: { code: string; token: string; name: string } | null = null;
@@ -89,6 +101,7 @@ export class NetworkSession implements TransportLink {
   private readonly roomStateListeners = new Listeners<RoomStateMessage>('NetworkSession');
   private readonly updateListeners = new Listeners<GameUpdate>('NetworkSession');
   private readonly disconnectListeners = new Listeners<string>('NetworkSession');
+  private readonly signalListeners = new Listeners<SignalMessage>('NetworkSession');
   private attached: NetworkTransport | null = null;
   private unclaimed: GameUpdate[] = [];
   /** Settles every request still waiting for an ack (on disconnect). */
@@ -196,6 +209,15 @@ export class NetworkSession implements TransportLink {
     return this.request('rematch');
   }
 
+  sendChat(text: string): Promise<Ack> {
+    return this.request('chat', { text });
+  }
+
+  /** Tells the partner "I hold the manilha of this suit". */
+  sendSignal(suit: Suit): Promise<Ack> {
+    return this.request('signal', { suit });
+  }
+
   /** Leaves the room for good: tells the server, disconnects and forgets the stored session. */
   leave(): void {
     this.forgetRoom();
@@ -205,6 +227,7 @@ export class NetworkSession implements TransportLink {
     clearSession();
     this.seat = null;
     this.unclaimed = [];
+    this.chat.clear();
   }
 
   /** Drops the connection but keeps the stored session (it can be resumed from the menu). */
@@ -232,6 +255,11 @@ export class NetworkSession implements TransportLink {
 
   onDisconnect(cb: (reason: string) => void): () => void {
     return this.disconnectListeners.add(cb);
+  }
+
+  /** The partner's signals (the server sends them to this seat only). */
+  onSignal(cb: (m: SignalMessage) => void): () => void {
+    return this.signalListeners.add(cb);
   }
 
   /** A transport for the table; it receives every update not yet shown (see `attach`). */
@@ -274,6 +302,9 @@ export class NetworkSession implements TransportLink {
       this.roomStateListeners.emit(s);
     });
     socket.on('update', (u: GameUpdate) => this.onServerUpdate(u));
+    socket.on('chat', (m: ChatMessage) => this.chat.receive(m));
+    socket.on('chatHistory', (messages: ChatMessage[]) => this.chat.setHistory(messages));
+    socket.on('signal', (m: SignalMessage) => this.signalListeners.emit(m));
     socket.on('disconnect', (reason: string) => {
       for (const settle of [...this.pendingAcks]) settle(LOST_CONNECTION);
       this.onDropped(String(reason));
