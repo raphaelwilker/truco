@@ -38,6 +38,9 @@ describe('readConfig (main.ts)', () => {
     expect(readConfig({ TURN_TIMEOUT_MS: '0' }).turnTimeoutMs).toBe(0);
     expect(() => readConfig({ TURN_TIMEOUT_MS: '1.5' })).toThrow(/TURN_TIMEOUT_MS/);
     expect(() => readConfig({ TURN_TIMEOUT_MS: '60001' })).toThrow(/TURN_TIMEOUT_MS/);
+    expect(readConfig({ TURN_TIMEOUT_MS: '1000' }).turnTimeoutMs).toBe(1000);
+    expect(() => readConfig({ TURN_TIMEOUT_MS: '1' })).toThrow(/TURN_TIMEOUT_MS.*0 para desligar/);
+    expect(() => readConfig({ TURN_TIMEOUT_MS: '999' })).toThrow(/TURN_TIMEOUT_MS.*1000/);
   });
   it('PORT invalida lanca', () => {
     expect(() => readConfig({ PORT: 'abc' })).toThrow(/PORT/);

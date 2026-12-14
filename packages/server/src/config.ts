@@ -20,6 +20,8 @@ export interface ServerEnvConfig {
 
 const MAX_DELAY_MS = 60_000;
 const MAX_PROXY_HOPS = 10;
+/** A shorter (non-zero) time limit would have the bot play for humans before they can react. */
+const MIN_TURN_TIMEOUT_MS = 1000;
 
 /** An integer from 0 to `max`; `fallback` when unset or blank; anything else throws naming the variable. */
 function readBoundedInt<F>(name: string, raw: string | undefined, max: number, fallback: F): number | F {
@@ -27,6 +29,15 @@ function readBoundedInt<F>(name: string, raw: string | undefined, max: number, f
   const n = Number(raw);
   if (!Number.isInteger(n) || n < 0 || n > max) throw new Error(`${name} inválido: ${raw}`);
   return n;
+}
+
+/** `TURN_TIMEOUT_MS`: 0 (off) or from MIN_TURN_TIMEOUT_MS to MAX_DELAY_MS; `undefined` when unset. */
+function readTurnTimeout(raw: string | undefined): number | undefined {
+  const ms = readBoundedInt('TURN_TIMEOUT_MS', raw, MAX_DELAY_MS, undefined);
+  if (ms !== undefined && ms !== 0 && ms < MIN_TURN_TIMEOUT_MS) {
+    throw new Error(`TURN_TIMEOUT_MS inválido: ${raw} (use 0 para desligar ou de ${MIN_TURN_TIMEOUT_MS} a ${MAX_DELAY_MS})`);
+  }
+  return ms;
 }
 
 function readPort(raw: string | undefined): number {
@@ -61,7 +72,7 @@ export function readConfig(env: Record<string, string | undefined>): ServerEnvCo
   const botDelayMs = readBoundedInt('BOT_DELAY_MS', env.BOT_DELAY_MS, MAX_DELAY_MS, undefined);
   const nextHandDelayMs = readBoundedInt('NEXT_HAND_DELAY_MS', env.NEXT_HAND_DELAY_MS, MAX_DELAY_MS, undefined);
   const partnerWaitMs = readBoundedInt('PARTNER_WAIT_MS', env.PARTNER_WAIT_MS, MAX_DELAY_MS, undefined);
-  const turnTimeoutMs = readBoundedInt('TURN_TIMEOUT_MS', env.TURN_TIMEOUT_MS, MAX_DELAY_MS, undefined);
+  const turnTimeoutMs = readTurnTimeout(env.TURN_TIMEOUT_MS);
   if (botDelayMs !== undefined) config.botDelayMs = botDelayMs;
   if (nextHandDelayMs !== undefined) config.nextHandDelayMs = nextHandDelayMs;
   if (partnerWaitMs !== undefined) config.partnerWaitMs = partnerWaitMs;
