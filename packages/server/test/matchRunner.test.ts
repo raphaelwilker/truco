@@ -557,6 +557,53 @@ describe('MatchRunner: tempo limite da vez', () => {
     expect(timedOutUpdates(ctx.emits).map((e) => e.update.timedOut)).toEqual([2]);
   });
 
+  it('humano responde o truco antes do prazo: o prazo da dupla e cancelado', () => {
+    const ctx = setup({ humans: [0, 1, 2], turnTimeoutMs: TURN_TIMEOUT });
+    trucoToTeam0(ctx);
+    ctx.sched.advance(TURN_TIMEOUT - 1);
+    expect(ctx.runner.submit(0, { type: 'respondBet', seat: 0, response: 'accept' })).toEqual({ ok: true });
+    expect(ctx.runner.viewFor(1).turn).toBe(1);
+    ctx.sched.advance(TURN_TIMEOUT - 1); // so corre o prazo novo do humano 1, na vez dele
+    expect(timedOutUpdates(ctx.emits)).toHaveLength(0);
+    ctx.sched.advance(1);
+    expect(timedOutUpdates(ctx.emits).map((e) => e.update.timedOut)).toEqual([1]);
+  });
+
+  it('truco pedido na propria vez nao abre prazo para quem pediu enquanto a resposta pende', () => {
+    const { runner, sched, emits } = setup({ humans: [0, 1, 2], turnTimeoutMs: TURN_TIMEOUT });
+    runner.start();
+    expect(runner.submit(0, firstPlay(runner.viewFor(0)))).toEqual({ ok: true });
+    sched.advance(TURN_TIMEOUT - 1); // o humano 1 pede truco no limite do seu prazo
+    expect(runner.submit(1, { type: 'requestBet', seat: 1 })).toEqual({ ok: true });
+    sched.advance(TURN_TIMEOUT - 1);
+    expect(timedOutUpdates(emits)).toHaveLength(0);
+    expect(runner.viewFor(1).pendingBet?.requester).toBe(1);
+    sched.advance(1);
+    expect(timedOutUpdates(emits).map((e) => e.update.timedOut)).toEqual([2]); // a dupla 0, nao o 1
+  });
+
+  it('nenhum timer pendente apos matchOver', () => {
+    const { runner, sched, runUntil } = setup({ humans: [0], turnTimeoutMs: TURN_TIMEOUT });
+    runner.start();
+    runUntil(() => runner.phase === 'matchOver', 100_000_000, BOT_DELAY);
+    expect(sched.pending).toBe(0);
+  });
+
+  it('restart com prazo ativo: o prazo antigo e cancelado', () => {
+    const { runner, sched, emits } = setup({ humans: [0], turnTimeoutMs: TURN_TIMEOUT });
+    runner.start();
+    expect(sched.pending).toBe(1);
+    sched.advance(TURN_TIMEOUT - 1);
+    runner.restart();
+    expect(sched.pending).toBe(1);
+    expect(runner.viewFor(0).turn).toBe(0); // a nova mao tambem comeca pelo humano
+    const n = emits.length;
+    sched.advance(TURN_TIMEOUT - 1); // o prazo antigo nao dispara; o novo e cheio
+    expect(emits.length).toBe(n);
+    sched.advance(1);
+    expect(timedOutUpdates(emits).map((e) => e.update.timedOut)).toEqual([0]);
+  });
+
   it('dupla com humano e bot: o parceiro bot ainda responde aos partnerWaitMs', () => {
     const ctx = setup({ humans: [0, 1], turnTimeoutMs: TURN_TIMEOUT });
     trucoToTeam0(ctx);
