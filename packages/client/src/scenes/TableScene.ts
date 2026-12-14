@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { isLegal, type Action, type PlayerView, type Seat, type Team } from '@truco/engine';
+import { isLegal, partnerOf, type Action, type PlayerView, type Seat, type Team } from '@truco/engine';
 import { matchesView } from '../displayState';
 import { EventQueue } from '../eventQueue';
 import { betDialogModel, elevenDialogModel } from '../dialogModel';
@@ -23,11 +23,18 @@ import { isTensionMoment } from '../ui/tension';
 import { nextStakeLabel } from '../ui/stakeLabel';
 import { LOCAL_SEATS, identityAt, seatDisplay, type SeatDisplay } from '../ui/seatNames';
 import { PresenceStrip } from '../ui/PresenceStrip';
+import { SignalBubble } from '../ui/SignalBubble';
+import { SignalPanel } from '../ui/SignalPanel';
+import { makeText } from '../ui/text';
 import { exposeSessionHooks, untilShutdown, watchConnection } from './online';
-import type { RoomStateMessage } from '@truco/protocol';
+import type { RoomStateMessage, SignalMessage } from '@truco/protocol';
 import { devExpose, markScene } from '../devHooks';
 
 const SEATS: Seat[] = [0, 1, 2, 3];
+/** The bot partner's signals (local match): the i-th manilha's face shows this much after the deal times (i + 1), as online. */
+const BOT_SIGNAL_SPACING_MS = 1200;
+/** How long a refused signal's reason stays up. */
+const SIGNAL_ERROR_MS = 2500;
 
 /** Dev-only `?score=11-5` starts the match with those scores (11-11 gives an iron hand). */
 function initialScoresFromUrl(): [number, number] | undefined {
@@ -79,6 +86,16 @@ export class TableScene extends Phaser.Scene {
   private matchOver = false;
   /** Debug only: how many `handStarted` events this scene received. */
   private handsStarted = 0;
+  /** The partner's signal face (both modes). */
+  private signalBubble!: SignalBubble;
+  /** Online only: the button and faces to signal the partner. */
+  private signalPanel: SignalPanel | null = null;
+  /** Local only: the bot partner's signals still to show this hand. */
+  private botSignals: Phaser.Time.TimerEvent[] = [];
+  /** Online only: why the last signal was refused, shown briefly. */
+  private signalNotice: Phaser.GameObjects.Text | null = null;
+  /** Debug only: every signal received online (server seats). */
+  private signalLog: SignalMessage[] = [];
 
   constructor() {
     super('Table');
@@ -99,6 +116,10 @@ export class TableScene extends Phaser.Scene {
     this.sentLog = [];
     this.playedLog = [];
     this.presence = null;
+    this.signalPanel = null;
+    this.signalNotice = null;
+    this.botSignals = [];
+    this.signalLog = [];
     this.resetFoldState();
     new TableBackground(this);
     const seats: SeatDisplay = data?.mode === 'online' ? { names: [...data.seats.names], bots: [...data.seats.bots] } : LOCAL_SEATS;
@@ -121,6 +142,7 @@ export class TableScene extends Phaser.Scene {
     this.elevenDialog = new ElevenDialog(this);
     this.betDialog.onChoose = (a) => this.sendDialogAction(a);
     this.elevenDialog.onChoose = (a) => this.sendDialogAction(a);
+    this.signalBubble = new SignalBubble(this);
     this.queue.onIdle(() => this.settle());
     applySoundSetting(this);
     this.music = new MusicPlayer(this);
@@ -130,12 +152,15 @@ export class TableScene extends Phaser.Scene {
       // The connection belongs to the session: stop() on this transport only detaches its listeners.
       this.transport = data.transport;
       this.watchRoom(data.session);
+      this.watchSignals(data.session);
     } else {
-      this.transport = new LocalTransport({
+      const local = new LocalTransport({
         seed: data?.seed ?? newMatchSeed(),
         initialScores: initialScoresFromUrl(),
         ...(fast ? { botDelayMs: 0, nextHandDelayMs: 0 } : {}),
       });
+      this.transport = local;
+      this.transport.onUpdate((u) => this.botPartnerSignals(local, u.view, u.events.some((e) => e.type === 'handStarted')));
     }
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.teardown());
     this.transport.onUpdate((u) => {
@@ -157,6 +182,7 @@ export class TableScene extends Phaser.Scene {
       }
       if (!this.queue.busy) this.settle();
       else this.refreshInput();
+      this.refreshSignals();
     });
     this.exposeDebug();
     markScene('Table');
@@ -197,11 +223,66 @@ export class TableScene extends Phaser.Scene {
         for (const [seat, badge] of this.badges) badge.setIdentity(identityAt(seats, seat));
       }
       presence.update(room, viewer);
+      this.refreshSignals();
     };
     if (session.lastRoom) onRoom(session.lastRoom);
     untilShutdown(this, session.onRoomState(onRoom));
     watchConnection(this, session);
     exposeSessionHooks(session);
+  }
+
+  /** Online: the signal button (sends to the partner) and the partner's signals shown over their seat. */
+  private watchSignals(session: NetworkSession): void {
+    const error = makeText(this, 20, 412, '', 15, '#ffe3a8', { backgroundColor: '#000000cc', padding: { x: 10, y: 5 } })
+      .setOrigin(0, 0.5)
+      .setDepth(260)
+      .setVisible(false);
+    this.signalNotice = error;
+    let hideError: Phaser.Time.TimerEvent | null = null;
+    this.signalPanel = new SignalPanel(this, (suit) => {
+      void session.sendSignal(suit).then((ack) => {
+        if (ack.ok || !error.active) return;
+        error.setText(ack.reason).setVisible(true);
+        hideError?.remove(false);
+        hideError = this.time.delayedCall(SIGNAL_ERROR_MS, () => error.setVisible(false));
+      });
+    });
+    const onSignal = (m: SignalMessage): void => {
+      if (import.meta.env.DEV) this.signalLog.push(m);
+      this.signalBubble.show(m.suit);
+    };
+    untilShutdown(this, session.onSignal(onSignal));
+    this.refreshSignals();
+  }
+
+  /**
+   * Online: signals are on while a hand is being played (or decided, on a mão de onze) and the partner is a
+   * connected human (a bot partner signals by itself; a dropped one would get nothing).
+   */
+  private refreshSignals(): void {
+    const panel = this.signalPanel;
+    const session = this.session;
+    if (!panel || !session) return;
+    const phase = this.latest?.phase;
+    const inHand = phase === 'inHand' || phase === 'elevenDecision';
+    const partner = session.seat === null ? undefined : session.lastRoom?.seats[partnerOf(session.seat)];
+    const partnerHere = partner?.kind === 'human' && partner.connected;
+    panel.setEnabled(inHand && partnerHere && !this.ending && !this.matchOver);
+  }
+
+  /**
+   * Local: at each deal the bot partner signals each manilha it holds, spaced as the server's bots do. Read at once
+   * (the queued animations lag behind the match); dropped when the hand ends.
+   */
+  private botPartnerSignals(local: LocalTransport, view: PlayerView, dealt: boolean): void {
+    const handGoing = view.phase === 'inHand' || view.phase === 'elevenDecision';
+    if (!dealt && handGoing) return;
+    for (const t of this.botSignals) t.remove(false);
+    this.botSignals = [];
+    if (!dealt) return;
+    this.botSignals = local
+      .partnerManilhas()
+      .map((suit, i) => this.time.delayedCall(BOT_SIGNAL_SPACING_MS * (i + 1), () => this.signalBubble.show(suit)));
   }
 
   /** Tense music at decisive moments (12-point hand, a team that could reach 12, a team at 9+), calm otherwise. */
@@ -346,6 +427,15 @@ export class TableScene extends Phaser.Scene {
       seats: () => ({ names: this.seats.names, bots: this.seats.bots }),
       played: () => this.playedLog,
       presence: () => this.presence?.shown ?? '',
+      signals: () => ({
+        enabled: this.signalPanel?.isEnabled ?? false,
+        open: this.signalPanel?.isOpen ?? false,
+        faces: this.signalPanel?.facePoints() ?? [],
+        shown: this.signalBubble.shown,
+        log: [...this.signalBubble.log],
+        received: [...this.signalLog],
+        refused: this.signalNotice?.visible ? this.signalNotice.text : '',
+      }),
     });
   }
 }
