@@ -21,8 +21,13 @@ const MAX_NAME = 12;
 /** Control characters, line/paragraph separators and bidi overrides/isolates (text-direction spoofing). */
 const UNSAFE_CHARS = /[\p{Cc}\u2028\u2029\u202A-\u202E\u2066-\u2069]/gu;
 
+/** `raw` without control, line-separator and bidi characters (names and chat text). */
+export function stripUnsafe(raw: string): string {
+  return String(raw ?? '').replace(UNSAFE_CHARS, '');
+}
+
 export function normalizeName(raw: string): string {
-  const clean = String(raw ?? '').replace(UNSAFE_CHARS, '').trim();
+  const clean = stripUnsafe(raw).trim();
   // Array.from counts code points, so a surrogate pair (emoji) is never split by the cut.
   const name = Array.from(clean).slice(0, MAX_NAME).join('').trim();
   return name === '' ? DEFAULT_PLAYER_NAME : name;

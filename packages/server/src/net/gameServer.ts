@@ -3,17 +3,21 @@ import type { Server, Socket } from 'socket.io';
 import { mulberry32, type Seat, type Shuffler } from '@truco/engine';
 import type { Ack, ClientToServerEvents, GameUpdate, ServerToClientEvents } from '@truco/protocol';
 import type { Room } from '../rooms/Room';
+import { ChatLog, cleanChatText, toChatMessage } from '../rooms/ChatLog';
 import { RoomRegistry } from '../rooms/RoomRegistry';
 import { generateRoomCode } from '../rooms/roomCode';
 import { MatchRunner, type BotPolicy, type MatchTiming } from '../game/MatchRunner';
 import { describeError, type Scheduler } from '../game/scheduler';
 import {
   ALREADY_IN_ROOM,
+  CHAT_TOO_FAST,
   FIELD_CODE,
   FIELD_NAME,
   FIELD_SESSION,
+  FIELD_TEXT,
   INTERNAL_ERROR,
   INVALID_SESSION,
+  INVALID_TEXT,
   MATCH_NOT_RUNNING,
   NOT_IN_ROOM,
   ROOM_GONE,
@@ -23,7 +27,15 @@ import {
   failureCode,
 } from '../messages';
 import { ConnectionLimiter } from './connectionLimiter';
-import { BadInput, MAX_CODE_INPUT, MAX_NAME_INPUT, MAX_TOKEN_INPUT, requireObject, requireString } from './input';
+import {
+  BadInput,
+  MAX_CHAT_INPUT,
+  MAX_CODE_INPUT,
+  MAX_NAME_INPUT,
+  MAX_TOKEN_INPUT,
+  requireObject,
+  requireString,
+} from './input';
 import { SlidingWindowCounter } from './rateLimit';
 
 export { MAX_CONNECTIONS_PER_IP } from './connectionLimiter';
@@ -59,12 +71,17 @@ interface RoomEntry {
   runner: MatchRunner | null;
   /** token -> the one socket currently holding that seat. */
   sockets: Map<string, IoSocket>;
+  /** The room's recent chat; lives (and dies) with the room, so a rematch keeps it. */
+  chat: ChatLog;
 }
 
 /** Every client event counts against this per-socket budget. */
 export const MESSAGES_PER_SECOND = 40;
 const MESSAGE_WINDOW_MS = 1000;
 export const MAX_FAILED_ATTEMPTS_PER_MINUTE = 30;
+/** Chat messages per person (seat token, so reconnecting does not reset it) per window. */
+const CHAT_PER_WINDOW = 1;
+const CHAT_WINDOW_MS = 1000;
 const ATTEMPT_WINDOW_MS = 60_000;
 /** Events whose failures count toward the per-IP guessing limit (room codes and tokens). */
 const GUARDED_EVENTS = new Set(['joinRoom', 'rejoin']);
@@ -107,11 +124,14 @@ export class GameServer {
   private readonly connections: ConnectionLimiter;
   private readonly messages: SlidingWindowCounter; // per socket.id
   private readonly failedAttempts: SlidingWindowCounter; // per client address
+  private readonly chatSent: SlidingWindowCounter; // per seat token
+  private readonly now: () => number;
   private cancelSweep: (() => void) | null = null;
   private closed = false;
 
   constructor(private readonly io: IoServer, private readonly opts: GameServerOptions) {
     const now = opts.now ?? Date.now;
+    this.now = now;
     this.registry = new RoomRegistry({
       randomCode: () => generateRoomCode(),
       now,
@@ -121,6 +141,7 @@ export class GameServer {
     this.connections = new ConnectionLimiter({ trustProxyHops: opts.trustProxyHops ?? 0, logClientIp: opts.logClientIp });
     this.messages = new SlidingWindowCounter(MESSAGE_WINDOW_MS, now);
     this.failedAttempts = new SlidingWindowCounter(ATTEMPT_WINDOW_MS, now);
+    this.chatSent = new SlidingWindowCounter(CHAT_WINDOW_MS, now);
     io.use((socket, next) => this.connections.admit(socket, next));
     io.on('connection', (socket) => this.onConnection(socket));
     this.armSweep();
@@ -148,6 +169,7 @@ export class GameServer {
     try {
       for (const code of this.registry.sweep()) this.dropRoom(code);
       this.failedAttempts.prune();
+      this.chatSent.prune();
     } catch (e) {
       console.error('GameServer: sweep failed:', describeError(e));
     }
@@ -183,6 +205,7 @@ export class GameServer {
     on('startMatch', () => this.startMatch(socket));
     on('rematch', () => this.rematch(socket));
     on('action', (p) => this.action(socket, p));
+    on('chat', (p) => this.chat(socket, requireObject(p)));
     socket.on('disconnect', () => {
       try {
         this.detach(socket);
@@ -238,7 +261,7 @@ export class GameServer {
     const created = this.registry.create();
     if (!created.ok) return created;
     const { room } = created;
-    const entry: RoomEntry = { room, runner: null, sockets: new Map() };
+    const entry: RoomEntry = { room, runner: null, sockets: new Map(), chat: new ChatLog() };
     this.entries.set(room.code, entry);
     const joined = room.join(name, () => this.newToken());
     if (!joined.ok) {
@@ -247,6 +270,7 @@ export class GameServer {
     }
     this.bind(socket, entry, joined.token);
     this.broadcastRoom(entry);
+    this.sendChatHistory(entry, joined.token, socket);
     return { ok: true, code: room.code, token: joined.token, seat: joined.seat };
   }
 
@@ -260,6 +284,7 @@ export class GameServer {
     if (!joined.ok) return joined;
     this.bind(socket, entry, joined.token);
     this.broadcastRoom(entry);
+    this.sendChatHistory(entry, joined.token, socket);
     return { ok: true, code: entry.room.code, token: joined.token, seat: joined.seat };
   }
 
@@ -282,6 +307,7 @@ export class GameServer {
     entry.room.markConnected(token, true);
     entry.runner?.connectionChanged();
     this.broadcastRoom(entry);
+    this.sendChatHistory(entry, token, socket);
     const runner = entry.runner;
     if (runner) {
       // After the ack, so the client learns its seat before the view arrives.
@@ -326,6 +352,27 @@ export class GameServer {
     const seat = entry.room.seatOf(binding.token);
     if (seat === null || !entry.runner || entry.room.phase === 'lobby') return { ok: false, reason: MATCH_NOT_RUNNING };
     return entry.runner.submit(seat, body.action);
+  }
+
+  /** A chat line from the socket's seat to everyone in the room, in any phase. */
+  private chat(socket: IoSocket, p: Record<string, unknown>): HandlerResult {
+    const { entry, binding } = this.requireBinding(socket);
+    const text = cleanChatText(requireString(p, 'text', MAX_CHAT_INPUT, FIELD_TEXT));
+    if (text === null) return { ok: false, reason: INVALID_TEXT };
+    const seat = entry.room.seatOf(binding.token);
+    if (seat === null) throw new BadInput(NOT_IN_ROOM);
+    if (!this.chatSent.tryRecord(binding.token, CHAT_PER_WINDOW)) return { ok: false, reason: CHAT_TOO_FAST };
+    const line = { token: binding.token, from: seat, name: entry.room.snapshot().seats[seat]!.name, text, at: this.now() };
+    entry.chat.add(line);
+    for (const [token, s] of entry.sockets) s.emit('chat', toChatMessage(line, token));
+    return { ok: true };
+  }
+
+  /** After the ack: the room's recent chat to the socket that just took `token`'s seat. */
+  private sendChatHistory(entry: RoomEntry, token: string, socket: IoSocket): void {
+    defer('chat history', () => {
+      if (this.holdsSeat(entry, token, socket)) socket.emit('chatHistory', entry.chat.viewFor(token));
+    });
   }
 
   /** New runner for the room; it deals after the current handler's ack has gone out. */

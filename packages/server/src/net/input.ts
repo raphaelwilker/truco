@@ -4,6 +4,8 @@ import { fieldTooLong, INVALID_MESSAGE, invalidField } from '../messages';
 export const MAX_NAME_INPUT = 100;
 export const MAX_CODE_INPUT = 16;
 export const MAX_TOKEN_INPUT = 100;
+/** Chat text is cut down to its own limit (200 characters) after cleaning. */
+export const MAX_CHAT_INPUT = 1000;
 
 /** Rejected client input; its message goes back to the client as the ack reason. */
 export class BadInput extends Error {}
