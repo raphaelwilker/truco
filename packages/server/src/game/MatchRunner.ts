@@ -287,6 +287,13 @@ export class MatchRunner {
       const action = choose(view, this.opts.botRng);
       if (action && isLegal(view.legal, action) && this.apply(action, timedOut ? seat : undefined)) return;
     }
+    if (timedOut) {
+      // The humans can still act; give them a fresh time limit rather than retrying at once.
+      console.error('MatchRunner: no bot could act for a timed-out seat; starting a new time limit');
+      this.deadline = null;
+      this.schedule();
+      return;
+    }
     console.error('MatchRunner: no bot could act; no further automatic step scheduled');
   }
 

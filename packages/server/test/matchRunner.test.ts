@@ -493,6 +493,26 @@ describe('MatchRunner: tempo limite da vez', () => {
     expect(timedOutUpdates(emits).map((e) => e.update.timedOut)).toEqual([0]);
   });
 
+  it('bot sem jogada no fim do prazo: registra e abre novo prazo, sem laco', () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const { runner, sched, emits } = setup({ humans: [0], turnTimeoutMs: TURN_TIMEOUT, chooseBotAction: () => null });
+      runner.start();
+      const n = emits.length;
+      sched.advance(TURN_TIMEOUT);
+      expect(emits.length).toBe(n);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(sched.pending).toBe(1);
+      sched.advance(TURN_TIMEOUT - 1);
+      expect(spy).toHaveBeenCalledTimes(1);
+      sched.advance(1);
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(runner.submit(0, firstPlay(runner.viewFor(0)))).toEqual({ ok: true });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('humano desconectado segue com o bot apos botDelayMs, sem a marca', () => {
     const { runner, sched, emits } = setup({ humans: [0], disconnected: [0], turnTimeoutMs: TURN_TIMEOUT });
     runner.start();
