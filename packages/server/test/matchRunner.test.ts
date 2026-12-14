@@ -876,6 +876,8 @@ describe('MatchRunner: bot parceiro sinaliza', () => {
     const seed = seedWithManilhas(2, 1);
     const { runner, sched, signals, setConnected } = setup({ humans: [0], seed, botSignalSpacingMs: SIGNAL_SPACING });
     runner.start();
+    // Signal timers were scheduled (besides the turn timer): what follows suppresses or cancels them.
+    expect(sched.pending).toBeGreaterThan(1);
     setConnected(0, false);
     sched.advance(10 * SIGNAL_SPACING);
     expect(signals).toEqual([]);
@@ -885,6 +887,8 @@ describe('MatchRunner: bot parceiro sinaliza', () => {
     const seed = seedWithManilhas(2, 1);
     const { runner, sched, signals } = setup({ humans: [0], seed, botSignalSpacingMs: SIGNAL_SPACING });
     runner.start();
+    // Signal timers were scheduled (besides the turn timer): what follows suppresses or cancels them.
+    expect(sched.pending).toBeGreaterThan(1);
     runner.stop();
     expect(sched.pending).toBe(0);
     sched.advance(10 * SIGNAL_SPACING);
