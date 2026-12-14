@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeName, Room } from '../src/rooms/Room';
+import { normalizeName, Room, stripUnsafe } from '../src/rooms/Room';
 import {
   DEFAULT_PLAYER_NAME,
   MATCH_ALREADY_STARTED,
@@ -158,5 +158,12 @@ describe('criador = menor assento humano conectado', () => {
     expect(room.hasHumans()).toBe(true);
     room.leaveLobby(toks[0]!);
     expect(room.hasHumans()).toBe(false);
+  });
+});
+
+describe('stripUnsafe', () => {
+  it('remove controle, separadores de linha, bidi e demais caracteres de formato', () => {
+    expect(stripUnsafe('a\u0007\n\u2028\u202E\u2066b\u200E\u200F\u061C\u200B\u200D\uFEFF\u2060c')).toBe('abc');
+    expect(normalizeName('\u200B\u200E')).toBe(DEFAULT_PLAYER_NAME);
   });
 });

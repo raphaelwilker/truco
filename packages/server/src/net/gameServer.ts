@@ -14,7 +14,6 @@ import {
   FIELD_CODE,
   FIELD_NAME,
   FIELD_SESSION,
-  FIELD_TEXT,
   INTERNAL_ERROR,
   INVALID_SESSION,
   INVALID_SIGNAL,
@@ -107,6 +106,19 @@ function defer(label: string, fn: () => void): void {
       console.error(`GameServer: ${label} failed:`, describeError(e));
     }
   });
+}
+
+const socketKey = (socket: { id: string }): string => `socket:${socket.id}`;
+
+/**
+ * Records one event for both the seat token and the connection, only if both are under `limit`. The token survives a
+ * reconnect; the connection survives leaving and joining a lobby again (which hands out a new token).
+ */
+function tryRecordForBoth(counter: SlidingWindowCounter, socket: { id: string }, token: string, limit: number): boolean {
+  const keys = [`token:${token}`, socketKey(socket)];
+  if (keys.some((key) => counter.count(key) >= limit)) return false;
+  for (const key of keys) counter.record(key);
+  return true;
 }
 
 const isSuit = (v: unknown): v is Suit => typeof v === 'string' && (SUIT_ORDER as readonly string[]).includes(v);
@@ -222,6 +234,8 @@ export class GameServer {
       try {
         this.detach(socket);
         this.messages.delete(socket.id);
+        this.chatSent.delete(socketKey(socket));
+        this.signalsSent.delete(socketKey(socket));
       } catch (e) {
         console.error('GameServer: disconnect failed:', describeError(e));
       }
@@ -369,11 +383,12 @@ export class GameServer {
   /** A chat line from the socket's seat to everyone in the room, in any phase. */
   private chat(socket: IoSocket, p: Record<string, unknown>): HandlerResult {
     const { entry, binding } = this.requireBinding(socket);
-    const text = cleanChatText(requireString(p, 'text', MAX_CHAT_INPUT, FIELD_TEXT));
+    const raw = p.text;
+    const text = typeof raw === 'string' && raw.length <= MAX_CHAT_INPUT ? cleanChatText(raw) : null;
     if (text === null) return { ok: false, reason: INVALID_TEXT };
     const seat = entry.room.seatOf(binding.token);
     if (seat === null) throw new BadInput(NOT_IN_ROOM);
-    if (!this.chatSent.tryRecord(binding.token, CHAT_PER_WINDOW)) return { ok: false, reason: CHAT_TOO_FAST };
+    if (!tryRecordForBoth(this.chatSent, socket, binding.token, CHAT_PER_WINDOW)) return { ok: false, reason: CHAT_TOO_FAST };
     const line = { token: binding.token, from: seat, name: entry.room.snapshot().seats[seat]!.name, text, at: this.now() };
     entry.chat.add(line);
     for (const [token, s] of entry.sockets) s.emit('chat', toChatMessage(line, token));
@@ -391,7 +406,9 @@ export class GameServer {
     if (entry.room.phase !== 'playing' || !entry.runner?.handInProgress) return { ok: false, reason: NO_HAND_IN_PROGRESS };
     const suit = p.suit;
     if (!isSuit(suit)) return { ok: false, reason: INVALID_SIGNAL };
-    if (!this.signalsSent.tryRecord(binding.token, SIGNALS_PER_WINDOW)) return { ok: false, reason: SIGNAL_TOO_FAST };
+    if (!tryRecordForBoth(this.signalsSent, socket, binding.token, SIGNALS_PER_WINDOW)) {
+      return { ok: false, reason: SIGNAL_TOO_FAST };
+    }
     this.sendSignal(entry, partnerOf(seat), seat, suit);
     return { ok: true };
   }

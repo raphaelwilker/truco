@@ -101,6 +101,17 @@ describe('sinais entre parceiros', () => {
     expect(cs[2].signals.map((s) => s.suit)).toEqual(['clubs', 'hearts']);
   });
 
+  it('sair e voltar pela mesma conexao nao renova o limite de sinais', async () => {
+    const clock = testClock();
+    const { code, acks, clients: cs } = await fourHumansPlaying({ now: clock.now });
+    expect(await cs[0].emit('signal', { suit: 'clubs' })).toEqual(ok);
+    expect((await cs[0].emit('leaveRoom')).ok).toBe(true);
+    expect(await cs[0].emit('rejoin', { code, token: acks[0]!.token })).toEqual({ ok: true, seat: 0 });
+    expect(await cs[0].emit('signal', { suit: 'hearts' })).toEqual(fail(SIGNAL_TOO_FAST));
+    clock.advance(SIGNAL_WINDOW_PASSED_MS);
+    expect(await cs[0].emit('signal', { suit: 'hearts' })).toEqual(ok);
+  });
+
   it('parceiro bot: ack ok e ninguem recebe', async () => {
     const server = startServer();
     const { clients: cs } = await roomWith(server.port, 1);

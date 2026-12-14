@@ -35,7 +35,6 @@ export const INVALID_MESSAGE = 'Mensagem inválida.';
 export const FIELD_NAME = 'Nome';
 export const FIELD_CODE = 'Código';
 export const FIELD_SESSION = 'Sessão';
-export const FIELD_TEXT = 'Texto';
 export const invalidField = (label: string): string => `${label} inválido.`;
 export const fieldTooLong = (label: string): string => `${label} grande demais.`;
 export const TOO_MANY_MESSAGES = 'Muitas mensagens por segundo. Aguarde um pouco.';

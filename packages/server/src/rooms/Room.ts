@@ -18,10 +18,13 @@ interface Slot {
 
 const MAX_NAME = 12;
 
-/** Control characters, line/paragraph separators and bidi overrides/isolates (text-direction spoofing). */
-const UNSAFE_CHARS = /[\p{Cc}\u2028\u2029\u202A-\u202E\u2066-\u2069]/gu;
+/**
+ * Control characters, line/paragraph separators and every format character (\p{Cf}): bidi marks, overrides and
+ * isolates (text-direction spoofing), zero-width characters and the BOM.
+ */
+const UNSAFE_CHARS = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
 
-/** `raw` without control, line-separator and bidi characters (names and chat text). */
+/** `raw` without control, line-separator and format characters (names and chat text). */
 export function stripUnsafe(raw: string): string {
   return String(raw ?? '').replace(UNSAFE_CHARS, '');
 }

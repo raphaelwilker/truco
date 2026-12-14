@@ -63,9 +63,10 @@ describe('chat da sala', () => {
     const server = startServer();
     const { clients: cs } = await roomWith(server.port, 0);
     const [a] = cs as [Client];
-    expect((await a.emit('chat', { text: 42 })).ok).toBe(false);
+    expect(await a.emit('chat', { text: 42 })).toEqual(fail(INVALID_TEXT));
+    expect(await a.emit('chat', {})).toEqual(fail(INVALID_TEXT));
+    expect(await a.emit('chat', { text: 'x'.repeat(5000) })).toEqual(fail(INVALID_TEXT));
     expect((await a.emit('chat', 'lixo')).ok).toBe(false);
-    expect((await a.emit('chat', { text: 'x'.repeat(5000) })).ok).toBe(false);
     expect(await a.emit('chat', { text: 'segue' })).toEqual(ok);
   });
 
@@ -81,6 +82,33 @@ describe('chat da sala', () => {
     expect(await a.emit('chat', { text: '\u0007‮\n' })).toEqual(fail(INVALID_TEXT));
     await waitFor(() => b.chats.length === 2);
     expect(b.chats.map((m) => m.text)).toEqual(['abcde', '<b>oi</b><script>x()</script>']);
+  });
+
+  it('remove caracteres de formato (LRM, RLM, ALM, zero-width, BOM); so formato vira INVALID_TEXT', async () => {
+    const clock = testClock();
+    const server = startServer({ now: clock.now });
+    const { clients: cs } = await roomWith(server.port, 1);
+    const [a, b] = cs as [Client, Client];
+    expect(await a.emit('chat', { text: 'a\u200Eb\u200Fc\u061Cd\u200Be\u200Cf\u200Dg\uFEFFh\u2060i' })).toEqual(ok);
+    clock.advance(CHAT_WINDOW_PASSED_MS);
+    expect(await a.emit('chat', { text: '\u200E\u200F\u061C\u200B\u200C\u200D\uFEFF \u2060' })).toEqual(fail(INVALID_TEXT));
+    await waitFor(() => b.chats.length === 1);
+    expect(b.chats[0]!.text).toBe('abcdefghi');
+  });
+
+  it('sair e entrar de novo no lobby pela mesma conexao nao renova o limite', async () => {
+    const clock = testClock();
+    const server = startServer({ now: clock.now });
+    const { code, clients: cs } = await roomWith(server.port, 1);
+    const [, b] = cs as [Client, Client];
+    expect(await b.emit('chat', { text: 'um' })).toEqual(ok);
+    for (let i = 0; i < 3; i++) {
+      expect((await b.emit('leaveRoom')).ok).toBe(true);
+      expect((await b.emit('joinRoom', { code, name: 'Bia' })).ok).toBe(true);
+      expect(await b.emit('chat', { text: `de novo ${i}` })).toEqual(fail(CHAT_TOO_FAST));
+    }
+    clock.advance(CHAT_WINDOW_PASSED_MS);
+    expect(await b.emit('chat', { text: 'agora sim' })).toEqual(ok);
   });
 
   it('1 mensagem por segundo por pessoa, mesmo trocando de socket; os outros nao sao afetados', async () => {
