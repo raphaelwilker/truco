@@ -4,7 +4,7 @@ import {
   filterEvent,
   IllegalActionError,
   isLegal,
-  manilhasNaMao,
+  manilhaSuitsIn,
   parseAction,
   reduce,
   SEAT_COUNT,
@@ -237,7 +237,7 @@ export class MatchRunner {
   private botManilhas(seat: Seat): Suit[] {
     const hand = this.state.hand;
     if (!hand || hand.special === 'iron' || !this.botControlled(seat)) return [];
-    return manilhasNaMao(hand.hands[seat] ?? [], hand.vira);
+    return manilhaSuitsIn(hand.hands[seat] ?? [], hand.vira);
   }
 
   private canAct(seat: Seat): boolean {

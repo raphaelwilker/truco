@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MANILHA_BASE, RANK_ORDER, TOP_STRENGTH, cardStrength, createDeck, manilhaFor, manilhasNaMao, mulberry32, shuffle } from '../src/index';
+import { MANILHA_BASE, RANK_ORDER, TOP_STRENGTH, cardStrength, createDeck, manilhaFor, manilhaSuitsIn, mulberry32, shuffle } from '../src/index';
 import type { Card } from '../src/index';
 
 const key = (c: Card) => `${c.rank}${c.suit}`;
@@ -86,14 +86,14 @@ describe('teamOf/otherTeam em cards.ts (sem ciclo rules <-> hand)', () => {
   });
 });
 
-describe('manilhasNaMao', () => {
+describe('manilhaSuitsIn', () => {
   it('returns the suits of the manilhas in the hand', () => {
     const hand: Card[] = [
       { rank: '3', suit: 'diamonds' },
       { rank: '3', suit: 'clubs' },
       { rank: 'K', suit: 'spades' },
     ];
-    expect(manilhasNaMao(hand, { rank: '2', suit: 'hearts' })).toEqual(['diamonds', 'clubs']);
+    expect(manilhaSuitsIn(hand, { rank: '2', suit: 'hearts' })).toEqual(['diamonds', 'clubs']);
   });
   it('returns an empty list when the hand has no manilha', () => {
     const hand: Card[] = [
@@ -101,10 +101,10 @@ describe('manilhasNaMao', () => {
       { rank: 'A', suit: 'clubs' },
       { rank: 'K', suit: 'spades' },
     ];
-    expect(manilhasNaMao(hand, { rank: '2', suit: 'hearts' })).toEqual([]);
+    expect(manilhaSuitsIn(hand, { rank: '2', suit: 'hearts' })).toEqual([]);
   });
   it('wraps around the rank order (vira 3 -> manilha Q)', () => {
-    expect(manilhasNaMao([{ rank: 'Q', suit: 'hearts' }], { rank: '3', suit: 'spades' })).toEqual(['hearts']);
+    expect(manilhaSuitsIn([{ rank: 'Q', suit: 'hearts' }], { rank: '3', suit: 'spades' })).toEqual(['hearts']);
   });
   it('lists the suits in SUIT_ORDER whatever the hand order', () => {
     const hand: Card[] = [
@@ -112,6 +112,6 @@ describe('manilhasNaMao', () => {
       { rank: 'J', suit: 'hearts' },
       { rank: 'J', suit: 'diamonds' },
     ];
-    expect(manilhasNaMao(hand, { rank: 'Q', suit: 'spades' })).toEqual(['diamonds', 'hearts', 'clubs']);
+    expect(manilhaSuitsIn(hand, { rank: 'Q', suit: 'spades' })).toEqual(['diamonds', 'hearts', 'clubs']);
   });
 });

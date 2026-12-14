@@ -3,12 +3,12 @@ import { io as ioClient, type Socket } from 'socket.io-client';
 import type { Action, PlayerView, Seat } from '@truco/engine';
 import type { ChatMessage, GameUpdate, RoomStateMessage, SignalMessage } from '@truco/protocol';
 import { createGameServer } from '../src/net/createServer';
-import { TOO_MANY_MESSAGES } from '../src/messages';
+import { failureCode, TOO_MANY_MESSAGES } from '../src/messages';
 import { sequenceShuffler } from './helpers';
 
 /**
- * Socket.io test harness for the chat and signal integration tests (same shape as the helpers inside
- * `integration.test.ts`). Importing it registers an `afterEach` that closes every client and server it made.
+ * Socket.io test harness for the integration tests. Importing it registers an `afterEach` that closes every client
+ * and server it made.
  */
 
 export type AckResult = { ok: boolean; reason?: string; code?: string; token?: string; seat?: Seat };
@@ -29,6 +29,13 @@ export interface Client {
 const ACK_TIMEOUT_MS = 3000;
 /** Wait after a rate-limited action before retrying: just past the one-second message window. */
 const RATE_LIMIT_RETRY_MS = 1100;
+/** Matches with bots on a zero delay finish in well under this. */
+export const MATCH_TIMEOUT_MS = 30_000;
+export const FULL_MATCH_TEST_TIMEOUT_MS = 60_000;
+
+/** The ack of a successful handler with no payload, and of a failure with its stable code. */
+export const ok = { ok: true };
+export const fail = (reason: string) => ({ ok: false, reason, code: failureCode(reason) });
 
 const servers: Array<{ close(): Promise<void> }> = [];
 const clients: Client[] = [];
@@ -60,8 +67,13 @@ export function startServer(extra: Partial<Parameters<typeof createGameServer>[0
   return server;
 }
 
-export async function connect(port: number): Promise<Client> {
-  const socket = ioClient(`http://localhost:${port}`, { transports: ['websocket'], forceNew: true, reconnection: false });
+export async function connect(port: number, headers?: Record<string, string>): Promise<Client> {
+  const socket = ioClient(`http://localhost:${port}`, {
+    transports: ['websocket'],
+    forceNew: true,
+    reconnection: false,
+    extraHeaders: headers,
+  });
   const c: Client = {
     socket,
     updates: [],

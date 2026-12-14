@@ -1,5 +1,5 @@
-import type { Action, Card, PlayerAction, Rank, Seat, Suit } from './types';
-import { HAND_SIZE, RANK_ORDER, SEATS, SUIT_ORDER, sameCard } from './cards';
+import type { Action, Card, PlayerAction, Rank, Seat } from './types';
+import { HAND_SIZE, isSuit, RANK_ORDER, SEATS, sameCard } from './cards';
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const hasExactKeys = (o: Record<string, unknown>, keys: string[]): boolean => {
@@ -12,8 +12,8 @@ const parseSeat = (v: unknown): Seat | null => (Number.isInteger(v) && SEATS.inc
 const parseSlot = (v: unknown): number | null => (Number.isInteger(v) && (v as number) >= 0 && (v as number) < HAND_SIZE ? (v as number) : null);
 const parseCard = (v: unknown): Card | null => {
   if (!isRecord(v) || !hasExactKeys(v, ['rank', 'suit'])) return null;
-  if (!RANK_ORDER.includes(v.rank as Rank) || !SUIT_ORDER.includes(v.suit as Suit)) return null;
-  return { rank: v.rank as Rank, suit: v.suit as Suit };
+  if (!RANK_ORDER.includes(v.rank as Rank) || !isSuit(v.suit)) return null;
+  return { rank: v.rank as Rank, suit: v.suit };
 };
 
 /** Validates untrusted input (e.g. from a socket) into an exact PlayerAction, or null. `nextHand` is never accepted. */

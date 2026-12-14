@@ -30,12 +30,6 @@ export function manilhaFor(vira: Card): Rank {
   return RANK_ORDER[(i + 1) % RANK_ORDER.length] as Rank;
 }
 
-/** Suits of the manilhas in `hand`, in SUIT_ORDER, without repeats. */
-export function manilhasNaMao(hand: readonly Card[], vira: Card): Suit[] {
-  const manilha = manilhaFor(vira);
-  return SUIT_ORDER.filter((suit) => hand.some((c) => c.rank === manilha && c.suit === suit));
-}
-
 /** Strength of the weakest manilha: above every ordinary rank. */
 export const MANILHA_BASE = RANK_ORDER.length;
 /** Ordinary strength from which a card counts as "top" (a 3 or any manilha: 8 of the 24 cards). */
@@ -44,6 +38,15 @@ export const TOP_STRENGTH = RANK_ORDER.indexOf('3');
 export function isManilha(card: Card, manilha: Rank): boolean {
   return card.rank === manilha;
 }
+
+/** Suits of the manilhas in `hand`, in SUIT_ORDER, without repeats. */
+export function manilhaSuitsIn(hand: readonly Card[], vira: Card): Suit[] {
+  const manilha = manilhaFor(vira);
+  return SUIT_ORDER.filter((suit) => hand.some((c) => c.suit === suit && isManilha(c, manilha)));
+}
+
+/** Whether `v` is one of the four suits (untrusted input). */
+export const isSuit = (v: unknown): v is Suit => typeof v === 'string' && (SUIT_ORDER as readonly string[]).includes(v);
 
 export function cardStrength(card: Card, manilha: Rank): number {
   if (isManilha(card, manilha)) return MANILHA_BASE + SUIT_ORDER.indexOf(card.suit);

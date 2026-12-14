@@ -1,9 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   chooseAction,
-  createDeck,
   HAND_SIZE,
-  manilhasNaMao,
+  manilhaSuitsIn,
   mulberry32,
   partnerOf,
   SEAT_COUNT,
@@ -23,7 +22,7 @@ import type { GameUpdate } from '@truco/protocol';
 import { MatchRunner, type BotPolicy } from '../src/game/MatchRunner';
 import { realScheduler } from '../src/game/scheduler';
 import { FakeScheduler } from './fakeScheduler';
-import { sequenceShuffler } from './helpers';
+import { dealtTo, seedWithManilhas, sequenceShuffler } from './helpers';
 
 const BOT_DELAY = 100;
 const PARTNER_WAIT = 10000;
@@ -776,20 +775,31 @@ const SIGNAL_SPACING = 1200;
 const IRON_HAND_SEED = 3;
 const IRON_TURN_TIMEOUT = 1000;
 
-/** Cards dealt to `seat` and the vira, from a deck as the shuffler returned it (engine deal order). */
-const dealtTo = (deck: Card[], seat: Seat) => ({
-  hand: deck.slice(seat * HAND_SIZE, (seat + 1) * HAND_SIZE),
-  vira: deck[SEAT_COUNT * HAND_SIZE]!,
-});
+/** Positive control: besides the turn timer, bot signal timers are waiting (so a later "nothing sent" means something). */
+function expectSignalTimersScheduled(sched: FakeScheduler): void {
+  expect(sched.pending).toBeGreaterThan(1);
+}
 
-/** First seed whose first deal gives `seat` at least `min` manilhas. */
-function seedWithManilhas(seat: Seat, min: number): number {
-  for (let seed = 1; ; seed++) {
-    const decks: Card[][] = [];
-    sequenceShuffler(seed, (d) => decks.push(d))(createDeck());
-    const { hand, vira } = dealtTo(decks[0]!, seat);
-    if (manilhasNaMao(hand, vira).length >= min) return seed;
+/**
+ * Plays the whole match and returns the first mão de ferro: its deck and the time span from its deal to the next
+ * deal (`end` is Infinity when it was the last hand).
+ */
+function findIronHandWindow({ runner, sched, decks, emits }: Ctx): { deck: Card[]; start: number; end: number } | null {
+  let iron: { deck: Card[]; start: number; end: number } | null = null;
+  let seen = 0;
+  while (runner.phase !== 'matchOver') {
+    sched.advance(10);
+    for (const { seat, update } of emits.slice(seen)) {
+      if (seat !== 0) continue;
+      for (const e of update.events) {
+        if (e.type !== 'handStarted') continue;
+        if (iron && iron.end === Infinity) iron.end = sched.now();
+        if (e.special === 'iron' && !iron) iron = { deck: decks[decks.length - 1]!, start: sched.now(), end: Infinity };
+      }
+    }
+    seen = emits.length;
   }
+  return iron;
 }
 
 describe('MatchRunner: bot parceiro sinaliza', () => {
@@ -798,45 +808,26 @@ describe('MatchRunner: bot parceiro sinaliza', () => {
     const { runner, sched, decks, signals } = setup({ humans: [0], seed, botSignalSpacingMs: SIGNAL_SPACING });
     runner.start();
     const { hand, vira } = dealtTo(decks[0]!, 2);
-    const suits = manilhasNaMao(hand, vira);
+    const suits = manilhaSuitsIn(hand, vira);
     sched.advance(SIGNAL_SPACING * (suits.length + 1));
     expect(runner.handInProgress).toBe(true);
     expect(signals).toEqual(suits.map((suit, i) => ({ to: 0, from: 2, suit, at: SIGNAL_SPACING * (i + 1) })));
   });
 
   it('mao de ferro: nenhum sinal', () => {
-    const { runner, sched, decks, signals, emits } = setup({
+    const ctx = setup({
       humans: [0],
       seed: IRON_HAND_SEED,
       turnTimeoutMs: IRON_TURN_TIMEOUT,
       botSignalSpacingMs: SIGNAL_SPACING,
     });
-    runner.start();
-    let ironDeck: Card[] | null = null;
-    let ironStart = 0;
-    let ironEnd = 0;
-    let seen = 0;
-    while (runner.phase !== 'matchOver') {
-      sched.advance(10);
-      for (const { seat, update } of emits.slice(seen)) {
-        if (seat !== 0) continue;
-        for (const e of update.events) {
-          if (e.type !== 'handStarted') continue;
-          if (ironDeck && !ironEnd) ironEnd = sched.now();
-          if (e.special === 'iron') {
-            ironDeck = decks[decks.length - 1]!;
-            ironStart = sched.now();
-          }
-        }
-      }
-      seen = emits.length;
-    }
-    expect(ironDeck).not.toBeNull();
-    const { hand, vira } = dealtTo(ironDeck!, 2);
-    expect(manilhasNaMao(hand, vira).length).toBeGreaterThan(0);
-    const end = ironEnd || Infinity;
-    expect(signals.filter((s) => s.at > ironStart && s.at <= end)).toEqual([]);
-    expect(signals.length).toBeGreaterThan(0);
+    ctx.runner.start();
+    const iron = findIronHandWindow(ctx);
+    expect(iron).not.toBeNull();
+    const { hand, vira } = dealtTo(iron!.deck, 2);
+    expect(manilhaSuitsIn(hand, vira).length).toBeGreaterThan(0);
+    expect(ctx.signals.filter((s) => s.at > iron!.start && s.at <= iron!.end)).toEqual([]);
+    expect(ctx.signals.length).toBeGreaterThan(0);
   });
 
   it('humano caido (bot temporario) sinaliza ao parceiro humano; se volta antes do envio, nada sai', () => {
@@ -845,7 +836,7 @@ describe('MatchRunner: bot parceiro sinaliza', () => {
     first.runner.start();
     const { hand, vira } = dealtTo(first.decks[0]!, 0);
     first.sched.advance(SIGNAL_SPACING);
-    expect(first.signals[0]).toEqual({ to: 2, from: 0, suit: manilhasNaMao(hand, vira)[0], at: SIGNAL_SPACING });
+    expect(first.signals[0]).toEqual({ to: 2, from: 0, suit: manilhaSuitsIn(hand, vira)[0], at: SIGNAL_SPACING });
 
     const back = setup({ humans: [0, 2], disconnected: [0], seed, botSignalSpacingMs: SIGNAL_SPACING });
     back.runner.start();
@@ -865,7 +856,7 @@ describe('MatchRunner: bot parceiro sinaliza', () => {
       botSignalSpacingMs: longSpacing,
     });
     runner.start();
-    expect(sched.pending).toBeGreaterThan(1);
+    expectSignalTimersScheduled(sched);
     runUntil(() => runner.phase === 'handOver', FOREVER_MS, 10);
     // Only the next deal is left; no signal of the hand that ended.
     expect(sched.pending).toBe(1);
@@ -876,8 +867,7 @@ describe('MatchRunner: bot parceiro sinaliza', () => {
     const seed = seedWithManilhas(2, 1);
     const { runner, sched, signals, setConnected } = setup({ humans: [0], seed, botSignalSpacingMs: SIGNAL_SPACING });
     runner.start();
-    // Signal timers were scheduled (besides the turn timer): what follows suppresses or cancels them.
-    expect(sched.pending).toBeGreaterThan(1);
+    expectSignalTimersScheduled(sched);
     setConnected(0, false);
     sched.advance(10 * SIGNAL_SPACING);
     expect(signals).toEqual([]);
@@ -887,8 +877,7 @@ describe('MatchRunner: bot parceiro sinaliza', () => {
     const seed = seedWithManilhas(2, 1);
     const { runner, sched, signals } = setup({ humans: [0], seed, botSignalSpacingMs: SIGNAL_SPACING });
     runner.start();
-    // Signal timers were scheduled (besides the turn timer): what follows suppresses or cancels them.
-    expect(sched.pending).toBeGreaterThan(1);
+    expectSignalTimersScheduled(sched);
     runner.stop();
     expect(sched.pending).toBe(0);
     sched.advance(10 * SIGNAL_SPACING);

@@ -1,16 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import { SEAT_COUNT } from '@truco/engine';
-import { CHAT_TOO_FAST, failureCode, INVALID_TEXT, NOT_IN_ROOM, ROOM_GONE } from '../src/messages';
-import { autoPlay, connect, lastState, lastView, roomWith, startServer, testClock, waitFor, type Client } from './socketHarness';
+import { CHAT_TOO_FAST, INVALID_TEXT, NOT_IN_ROOM, ROOM_GONE } from '../src/messages';
+import {
+  autoPlay,
+  connect,
+  fail,
+  FULL_MATCH_TEST_TIMEOUT_MS,
+  MATCH_TIMEOUT_MS,
+  ok,
+  lastState,
+  lastView,
+  roomWith,
+  startServer,
+  testClock,
+  waitFor,
+  type Client,
+} from './socketHarness';
 
 /** Just past the one-second chat window. */
 const CHAT_WINDOW_PASSED_MS = 1001;
 const MAX_CHAT_LENGTH = 200;
-const MATCH_TIMEOUT_MS = 30_000;
-const FULL_MATCH_TEST_TIMEOUT_MS = 60_000;
-
-const ok = { ok: true };
-const fail = (reason: string) => ({ ok: false, reason, code: failureCode(reason) });
 
 describe('chat da sala', () => {
   it('no lobby chega a todos com mine so no remetente; ack ok; nenhum token vaza', async () => {
