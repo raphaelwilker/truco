@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   chooseAction,
   HAND_SIZE,
@@ -25,6 +25,13 @@ import { sequenceShuffler } from './helpers';
 const BOT_DELAY = 100;
 const PARTNER_WAIT = 10000;
 const NEXT_HAND = 500;
+const TURN_TIMEOUT = 30_000;
+/** Long enough that anything automatic would have happened. */
+const FOREVER_MS = 1_000_000;
+/** A whole match where the human only plays when the time limit runs out. */
+const MATCH_WITH_TIMEOUTS_MAX_MS = 100_000_000;
+/** With every seat played by bots, this seed reaches a mão de onze for team 0 within the first match. */
+const ELEVEN_FOR_TEAM0_SEED = 4;
 
 type Emitted = { seat: Seat; update: GameUpdate };
 
@@ -32,6 +39,8 @@ interface SetupOptions {
   humans?: Seat[];
   disconnected?: Seat[];
   seed?: number;
+  /** Off (0) unless a test turns it on, so connected humans may wait forever as before. */
+  turnTimeoutMs?: number;
   chooseBotAction?: BotPolicy;
   onError?: (e: unknown) => void;
 }
@@ -51,6 +60,7 @@ function setup(opts: SetupOptions = {}) {
     botDelayMs: BOT_DELAY,
     partnerWaitMs: PARTNER_WAIT,
     nextHandDelayMs: NEXT_HAND,
+    turnTimeoutMs: opts.turnTimeoutMs ?? 0,
     isHuman: (s) => humans.has(s),
     isConnected: (s) => connected[s],
     emit: (seat, update) => emits.push({ seat, update }),
@@ -72,6 +82,8 @@ function setup(opts: SetupOptions = {}) {
   return { runner, sched, emits, decks, shuffler, setConnected, runUntil };
 }
 
+type Ctx = ReturnType<typeof setup>;
+
 const snapshot = (r: MatchRunner) => JSON.stringify(SEATS.map((s) => r.viewFor(s)));
 const firstPlay = (v: PlayerView): Action => {
   const a = v.legal.find((x) => x.type === 'play' || x.type === 'playBlind');
@@ -80,6 +92,10 @@ const firstPlay = (v: PlayerView): Action => {
 };
 const allEvents = (emits: Emitted[], seat: Seat = 0) =>
   emits.filter((e) => e.seat === seat).flatMap((e) => e.update.events);
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('MatchRunner: start', () => {
   it('start emite handStarted aos 4 assentos, cada um vendo so a propria mao', () => {
@@ -311,8 +327,7 @@ describe('MatchRunner: queda de conexao', () => {
 });
 
 /** Seat 0 plays, then seat 1 (human) asks for truco: the bet goes to team 0. */
-function trucoToTeam0(ctx: ReturnType<typeof setup>) {
-  const { runner } = ctx;
+function trucoToTeam0({ runner }: Pick<Ctx, 'runner'>) {
   runner.start();
   expect(runner.viewFor(0).turn).toBe(0);
   expect(runner.submit(0, firstPlay(runner.viewFor(0)))).toEqual({ ok: true });
@@ -424,6 +439,180 @@ describe('MatchRunner: resposta de truco', () => {
   });
 });
 
+/** The seats the bot acted for after their time ran out, in order (one update per action, as seen by seat 0). */
+const timedOutSeats = (emits: Emitted[]): Seat[] =>
+  emits.flatMap((e) => (e.seat === 0 && e.update.timedOutSeat !== undefined ? [e.update.timedOutSeat] : []));
+
+/** Nothing happens for `ms - 1`; at `ms` the bot acts once for `seat`, marked as timed out. */
+function expectQuietThenTimeout({ sched, emits }: Pick<Ctx, 'sched' | 'emits'>, ms: number, seat: Seat): void {
+  const n = emits.length;
+  const before = timedOutSeats(emits).length;
+  sched.advance(ms - 1);
+  expect(emits.length).toBe(n);
+  sched.advance(1);
+  expect(timedOutSeats(emits).slice(before)).toEqual([seat]);
+}
+
+describe('MatchRunner: tempo limite da vez', () => {
+  it('humano conectado parado: aos turnTimeoutMs o bot joga uma vez por ele, com a marca timedOutSeat', () => {
+    const { runner, sched, emits } = setup({ humans: [0], turnTimeoutMs: TURN_TIMEOUT });
+    runner.start();
+    expect(runner.viewFor(0).turn).toBe(0);
+    const n = emits.length;
+    expectQuietThenTimeout({ sched, emits }, TURN_TIMEOUT, 0);
+    const late = emits.slice(n);
+    expect(late.map((e) => e.update.timedOutSeat)).toEqual([0, 0, 0, 0]);
+    expect(late.some((e) => e.update.events.some((ev) => 'seat' in ev && ev.seat === 0))).toBe(true);
+    expect(runner.viewFor(0).turn).not.toBe(0);
+
+    const m = emits.length;
+    sched.advance(BOT_DELAY); // os bots seguem no ritmo normal, sem a marca
+    expect(emits.length).toBeGreaterThan(m);
+    expect(emits.slice(m).every((e) => e.update.timedOutSeat === undefined)).toBe(true);
+  });
+
+  it('humano age antes do prazo: nada automatico; o proximo humano ganha prazo cheio', () => {
+    const { runner, sched, emits } = setup({ humans: [0, 1], turnTimeoutMs: TURN_TIMEOUT });
+    runner.start();
+    sched.advance(TURN_TIMEOUT - 1);
+    expect(runner.submit(0, firstPlay(runner.viewFor(0)))).toEqual({ ok: true });
+    expect(runner.viewFor(1).turn).toBe(1);
+    expectQuietThenTimeout({ sched, emits }, TURN_TIMEOUT, 1);
+  });
+
+  it('conexao de outro assento mudando nao reinicia o prazo', () => {
+    const { runner, sched, emits, setConnected } = setup({ humans: [0, 1], turnTimeoutMs: TURN_TIMEOUT });
+    runner.start();
+    sched.advance(TURN_TIMEOUT / 2);
+    setConnected(1, false);
+    setConnected(1, true);
+    expectQuietThenTimeout({ sched, emits }, TURN_TIMEOUT / 2, 0);
+  });
+
+  it('cair e voltar durante a propria vez nao renova o prazo', () => {
+    const { runner, sched, emits, setConnected } = setup({ humans: [0], turnTimeoutMs: TURN_TIMEOUT });
+    runner.start();
+    sched.advance(TURN_TIMEOUT - 2 * BOT_DELAY);
+    setConnected(0, false);
+    sched.advance(BOT_DELAY / 2); // volta antes de o bot jogar por ele
+    setConnected(0, true);
+    expectQuietThenTimeout({ sched, emits }, BOT_DELAY + BOT_DELAY / 2, 0);
+  });
+
+  it('bot sem jogada no fim do prazo: registra e abre novo prazo, sem laco', () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { runner, sched, emits } = setup({ humans: [0], turnTimeoutMs: TURN_TIMEOUT, chooseBotAction: () => null });
+    runner.start();
+    const n = emits.length;
+    sched.advance(TURN_TIMEOUT);
+    expect(emits.length).toBe(n);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(sched.pending).toBe(1);
+    sched.advance(TURN_TIMEOUT - 1);
+    expect(spy).toHaveBeenCalledTimes(1);
+    sched.advance(1);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(runner.submit(0, firstPlay(runner.viewFor(0)))).toEqual({ ok: true });
+  });
+
+  it('humano desconectado segue com o bot apos botDelayMs, sem a marca', () => {
+    const { runner, sched, emits } = setup({ humans: [0], disconnected: [0], turnTimeoutMs: TURN_TIMEOUT });
+    runner.start();
+    sched.advance(BOT_DELAY);
+    expect(runner.viewFor(0).turn).not.toBe(0);
+    expect(timedOutSeats(emits)).toEqual([]);
+  });
+
+  it('turnTimeoutMs 0 desliga: o humano conectado pode esperar sem limite', () => {
+    const { runner, sched, emits } = setup({ humans: [0], turnTimeoutMs: 0 });
+    runner.start();
+    const n = emits.length;
+    sched.advance(FOREVER_MS);
+    expect(emits.length).toBe(n);
+    expect(sched.pending).toBe(0);
+  });
+
+  it('truco para dupla so de humanos: aos turnTimeoutMs o bot responde pelo assento seguinte ao que pediu', () => {
+    const { runner, sched, emits } = setup({ humans: [0, 1, 2], turnTimeoutMs: TURN_TIMEOUT });
+    trucoToTeam0({ runner });
+    expectQuietThenTimeout({ sched, emits }, TURN_TIMEOUT, 2);
+    expect(answeredBy2(runner.viewFor(0))).toBe(true);
+  });
+
+  it('parceiro cai e volta durante o prazo do truco: o prazo da dupla nao e renovado', () => {
+    const { runner, sched, emits, setConnected } = setup({ humans: [0, 1, 2], turnTimeoutMs: TURN_TIMEOUT });
+    trucoToTeam0({ runner });
+    const remaining = 2 * BOT_DELAY;
+    sched.advance(TURN_TIMEOUT - remaining);
+    setConnected(2, false); // o bot do 2 so responderia aos partnerWaitMs
+    sched.advance(remaining / 2);
+    setConnected(2, true);
+    expectQuietThenTimeout({ sched, emits }, remaining / 2, 2);
+  });
+
+  it('humano responde o truco antes do prazo: o prazo da dupla e cancelado', () => {
+    const { runner, sched, emits } = setup({ humans: [0, 1, 2], turnTimeoutMs: TURN_TIMEOUT });
+    trucoToTeam0({ runner });
+    sched.advance(TURN_TIMEOUT - 1);
+    expect(runner.submit(0, { type: 'respondBet', seat: 0, response: 'accept' })).toEqual({ ok: true });
+    expect(runner.viewFor(1).turn).toBe(1);
+    expectQuietThenTimeout({ sched, emits }, TURN_TIMEOUT, 1); // so o prazo novo do humano 1, na vez dele
+  });
+
+  it('truco pedido na propria vez nao abre prazo para quem pediu enquanto a resposta pende', () => {
+    const { runner, sched, emits } = setup({ humans: [0, 1, 2], turnTimeoutMs: TURN_TIMEOUT });
+    runner.start();
+    expect(runner.submit(0, firstPlay(runner.viewFor(0)))).toEqual({ ok: true });
+    sched.advance(TURN_TIMEOUT - 1); // o humano 1 pede truco no limite do seu prazo
+    expect(runner.submit(1, { type: 'requestBet', seat: 1 })).toEqual({ ok: true });
+    expectQuietThenTimeout({ sched, emits }, TURN_TIMEOUT, 2); // a dupla 0 responde, nao o 1
+  });
+
+  it('nenhum timer pendente apos matchOver', () => {
+    const { runner, sched, runUntil } = setup({ humans: [0], turnTimeoutMs: TURN_TIMEOUT });
+    runner.start();
+    runUntil(() => runner.phase === 'matchOver', MATCH_WITH_TIMEOUTS_MAX_MS, BOT_DELAY);
+    expect(sched.pending).toBe(0);
+  });
+
+  it('restart com prazo ativo: o prazo antigo e cancelado', () => {
+    const { runner, sched, emits } = setup({ humans: [0], turnTimeoutMs: TURN_TIMEOUT });
+    runner.start();
+    expect(sched.pending).toBe(1);
+    sched.advance(TURN_TIMEOUT - 1);
+    runner.restart();
+    expect(sched.pending).toBe(1);
+    expect(runner.viewFor(0).turn).toBe(0); // a nova mao tambem comeca pelo humano
+    expectQuietThenTimeout({ sched, emits }, TURN_TIMEOUT, 0); // o prazo antigo nao dispara; o novo e cheio
+  });
+
+  it('dupla com humano e bot: o parceiro bot ainda responde aos partnerWaitMs', () => {
+    const { runner, sched, emits } = setup({ humans: [0, 1], turnTimeoutMs: TURN_TIMEOUT });
+    trucoToTeam0({ runner });
+    const n = emits.length;
+    sched.advance(PARTNER_WAIT - 1);
+    expect(emits.length).toBe(n);
+    sched.advance(1);
+    expect(answeredBy2(runner.viewFor(0))).toBe(true);
+    expect(timedOutSeats(emits)).toEqual([]);
+  });
+
+  it('mao de onze para dupla de humanos conectados: aos turnTimeoutMs o bot decide por ela', () => {
+    const { runner, sched, emits, setConnected, runUntil } = setup({
+      humans: [0, 2],
+      disconnected: [0, 2],
+      turnTimeoutMs: TURN_TIMEOUT,
+      seed: ELEVEN_FOR_TEAM0_SEED,
+    });
+    runner.start();
+    runUntil(() => runner.phase === 'elevenDecision' && runner.viewFor(0).legal.length > 0);
+    setConnected(0, true);
+    setConnected(2, true);
+    expectQuietThenTimeout({ sched, emits }, TURN_TIMEOUT, 0);
+    expect(runner.phase).not.toBe('elevenDecision');
+  });
+});
+
 describe('MatchRunner: restart, fim e stop', () => {
   it('restart zera placar e emite nova mao a todos', () => {
     const { runner, sched, emits, runUntil } = setup();
@@ -455,7 +644,7 @@ describe('MatchRunner: restart, fim e stop', () => {
     runUntil(() => runner.phase === 'matchOver', 10_000_000, 100);
     expect(sched.pending).toBe(0);
     const n = emits.length;
-    sched.advance(1_000_000);
+    sched.advance(FOREVER_MS);
     expect(emits.length).toBe(n);
     for (const s of SEATS) expect(allEvents(emits, s).some((e) => e.type === 'matchEnded')).toBe(true);
     expect(runner.submit(0, { type: 'play', seat: 0, card: { rank: '3', suit: 'clubs' } }).ok).toBe(false);
@@ -471,7 +660,7 @@ describe('MatchRunner: restart, fim e stop', () => {
     runner.stop();
     expect(sched.pending).toBe(0);
     const n = emits.length;
-    sched.advance(1_000_000);
+    sched.advance(FOREVER_MS);
     expect(emits.length).toBe(n);
     expect(runner.submit(0, firstPlay(runner.viewFor(0))).ok).toBe(false);
   });
@@ -487,6 +676,7 @@ describe('MatchRunner: restart, fim e stop', () => {
       botDelayMs: BOT_DELAY,
       partnerWaitMs: PARTNER_WAIT,
       nextHandDelayMs: NEXT_HAND,
+      turnTimeoutMs: 0,
       isHuman: () => true,
       isConnected: () => true,
       emit: (seat) => {

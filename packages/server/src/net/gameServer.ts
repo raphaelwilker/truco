@@ -344,6 +344,7 @@ export class GameServer {
       botDelayMs: this.opts.botDelayMs,
       partnerWaitMs: this.opts.partnerWaitMs,
       nextHandDelayMs: this.opts.nextHandDelayMs,
+      turnTimeoutMs: this.opts.turnTimeoutMs,
       chooseBotAction: this.opts.chooseBotAction,
       isHuman: (seat) => seatInfo(seat)?.kind === 'human',
       isConnected: (seat) => seatInfo(seat)?.connected === true,
