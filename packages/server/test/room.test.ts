@@ -167,3 +167,11 @@ describe('stripUnsafe', () => {
     expect(normalizeName('\u200B\u200E')).toBe(DEFAULT_PLAYER_NAME);
   });
 });
+
+describe('Room.seatName', () => {
+  it('nome do assento, ou vazio se nao ha ninguem', () => {
+    const { room } = joined(2);
+    expect(room.seatName(1)).toBe('P1');
+    expect(room.seatName(3)).toBe('');
+  });
+});

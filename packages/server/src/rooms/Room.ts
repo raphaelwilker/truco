@@ -121,6 +121,11 @@ export class Room {
     return i as Seat;
   }
 
+  /** The name shown for `seat` ('' when empty). */
+  seatName(seat: Seat): string {
+    return this.slots[seat]?.name ?? '';
+  }
+
   seatOf(token: string): Seat | null {
     const i = this.findSlot(token);
     return i === -1 ? null : (i as Seat);

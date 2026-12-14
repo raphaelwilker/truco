@@ -117,8 +117,7 @@ export class MatchRunner {
       scheduler: opts.scheduler,
       spacingMs: opts.botSignalSpacingMs,
       suitsOf: (from) => this.botManilhas(from),
-      stillValid: (from, to) =>
-        this.handInProgress && this.botControlled(from) && opts.isHuman(to) && opts.isConnected(to),
+      stillValid: (from, to) => this.botSignalDeliverable(from, to),
       send: (to, from, suit) => opts.signal(to, from, suit),
     });
     const m = this.newMatch();
@@ -209,12 +208,22 @@ export class MatchRunner {
     }
     this.state = r.state;
     this.version++;
-    if (r.events.some((e) => e.type === 'handStarted')) this.botSignals.startHand();
-    else if (!this.handInProgress) this.botSignals.cancel();
+    this.syncBotSignals(r.events);
     // Schedule first: whatever an emit does, the next automatic step is already queued.
     this.schedule();
     this.broadcast(r.events, timedOutSeat);
     return true;
+  }
+
+  /** A new deal schedules the bots' signals; a hand that ended drops the ones still pending. */
+  private syncBotSignals(events: GameEvent[]): void {
+    if (events.some((e) => e.type === 'handStarted')) this.botSignals.startHand();
+    else if (!this.handInProgress) this.botSignals.cancel();
+  }
+
+  /** A due bot signal still goes out: same hand, `from` still played by the bot, `to` a connected human. */
+  private botSignalDeliverable(from: Seat, to: Seat): boolean {
+    return this.handInProgress && this.botControlled(from) && this.opts.isHuman(to) && this.opts.isConnected(to);
   }
 
   private broadcast(events: GameEvent[], timedOutSeat?: Seat): void {

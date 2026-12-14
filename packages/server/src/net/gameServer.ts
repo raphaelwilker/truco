@@ -1,6 +1,6 @@
 import { randomBytes, randomInt } from 'node:crypto';
 import type { Server, Socket } from 'socket.io';
-import { mulberry32, partnerOf, SUIT_ORDER, type Seat, type Shuffler, type Suit } from '@truco/engine';
+import { isSuit, mulberry32, partnerOf, type Seat, type Shuffler, type Suit } from '@truco/engine';
 import type { Ack, ClientToServerEvents, GameUpdate, ServerToClientEvents } from '@truco/protocol';
 import type { Room } from '../rooms/Room';
 import { ChatLog, cleanChatText, toChatMessage } from '../rooms/ChatLog';
@@ -38,7 +38,7 @@ import {
   requireObject,
   requireString,
 } from './input';
-import { SlidingWindowCounter } from './rateLimit';
+import { PerPersonLimiter, SlidingWindowCounter } from './rateLimit';
 
 export { MAX_CONNECTIONS_PER_IP } from './connectionLimiter';
 
@@ -108,21 +108,6 @@ function defer(label: string, fn: () => void): void {
   });
 }
 
-const socketKey = (socket: { id: string }): string => `socket:${socket.id}`;
-
-/**
- * Records one event for both the seat token and the connection, only if both are under `limit`. The token survives a
- * reconnect; the connection survives leaving and joining a lobby again (which hands out a new token).
- */
-function tryRecordForBoth(counter: SlidingWindowCounter, socket: { id: string }, token: string, limit: number): boolean {
-  const keys = [`token:${token}`, socketKey(socket)];
-  if (keys.some((key) => counter.count(key) >= limit)) return false;
-  for (const key of keys) counter.record(key);
-  return true;
-}
-
-const isSuit = (v: unknown): v is Suit => typeof v === 'string' && (SUIT_ORDER as readonly string[]).includes(v);
-
 /** socket.io passes the ack callback last; the payload, when present, comes first. */
 function splitPayloadAndAck(args: unknown[]): { payload: unknown; ack: AckCallback | null } {
   const last = args[args.length - 1];
@@ -144,8 +129,8 @@ export class GameServer {
   private readonly connections: ConnectionLimiter;
   private readonly messages: SlidingWindowCounter; // per socket.id
   private readonly failedAttempts: SlidingWindowCounter; // per client address
-  private readonly chatSent: SlidingWindowCounter; // per seat token
-  private readonly signalsSent: SlidingWindowCounter; // per seat token
+  private readonly chatSent: PerPersonLimiter;
+  private readonly signalsSent: PerPersonLimiter;
   private readonly now: () => number;
   private cancelSweep: (() => void) | null = null;
   private closed = false;
@@ -162,8 +147,8 @@ export class GameServer {
     this.connections = new ConnectionLimiter({ trustProxyHops: opts.trustProxyHops ?? 0, logClientIp: opts.logClientIp });
     this.messages = new SlidingWindowCounter(MESSAGE_WINDOW_MS, now);
     this.failedAttempts = new SlidingWindowCounter(ATTEMPT_WINDOW_MS, now);
-    this.chatSent = new SlidingWindowCounter(CHAT_WINDOW_MS, now);
-    this.signalsSent = new SlidingWindowCounter(SIGNAL_WINDOW_MS, now);
+    this.chatSent = new PerPersonLimiter(CHAT_WINDOW_MS, CHAT_PER_WINDOW, now);
+    this.signalsSent = new PerPersonLimiter(SIGNAL_WINDOW_MS, SIGNALS_PER_WINDOW, now);
     io.use((socket, next) => this.connections.admit(socket, next));
     io.on('connection', (socket) => this.onConnection(socket));
     this.armSweep();
@@ -234,8 +219,8 @@ export class GameServer {
       try {
         this.detach(socket);
         this.messages.delete(socket.id);
-        this.chatSent.delete(socketKey(socket));
-        this.signalsSent.delete(socketKey(socket));
+        this.chatSent.forgetSocket(socket.id);
+        this.signalsSent.forgetSocket(socket.id);
       } catch (e) {
         console.error('GameServer: disconnect failed:', describeError(e));
       }
@@ -382,14 +367,12 @@ export class GameServer {
 
   /** A chat line from the socket's seat to everyone in the room, in any phase. */
   private chat(socket: IoSocket, p: Record<string, unknown>): HandlerResult {
-    const { entry, binding } = this.requireBinding(socket);
+    const { entry, binding, seat } = this.requireSeat(socket);
     const raw = p.text;
     const text = typeof raw === 'string' && raw.length <= MAX_CHAT_INPUT ? cleanChatText(raw) : null;
     if (text === null) return { ok: false, reason: INVALID_TEXT };
-    const seat = entry.room.seatOf(binding.token);
-    if (seat === null) throw new BadInput(NOT_IN_ROOM);
-    if (!tryRecordForBoth(this.chatSent, socket, binding.token, CHAT_PER_WINDOW)) return { ok: false, reason: CHAT_TOO_FAST };
-    const line = { token: binding.token, from: seat, name: entry.room.snapshot().seats[seat]!.name, text, at: this.now() };
+    if (!this.chatSent.tryRecord(socket.id, binding.token)) return { ok: false, reason: CHAT_TOO_FAST };
+    const line = { token: binding.token, from: seat, name: entry.room.seatName(seat), text, at: this.now() };
     entry.chat.add(line);
     for (const [token, s] of entry.sockets) s.emit('chat', toChatMessage(line, token));
     return { ok: true };
@@ -400,15 +383,11 @@ export class GameServer {
    * disconnected gets nothing, and the sender still gets ok: the signal is simply lost, as at a real table.
    */
   private signal(socket: IoSocket, p: Record<string, unknown>): HandlerResult {
-    const { entry, binding } = this.requireBinding(socket);
-    const seat = entry.room.seatOf(binding.token);
-    if (seat === null) throw new BadInput(NOT_IN_ROOM);
+    const { entry, binding, seat } = this.requireSeat(socket);
     if (entry.room.phase !== 'playing' || !entry.runner?.handInProgress) return { ok: false, reason: NO_HAND_IN_PROGRESS };
     const suit = p.suit;
     if (!isSuit(suit)) return { ok: false, reason: INVALID_SIGNAL };
-    if (!tryRecordForBoth(this.signalsSent, socket, binding.token, SIGNALS_PER_WINDOW)) {
-      return { ok: false, reason: SIGNAL_TOO_FAST };
-    }
+    if (!this.signalsSent.tryRecord(socket.id, binding.token)) return { ok: false, reason: SIGNAL_TOO_FAST };
     this.sendSignal(entry, partnerOf(seat), seat, suit);
     return { ok: true };
   }
@@ -503,6 +482,14 @@ export class GameServer {
     const entry = binding && this.entries.get(binding.code);
     if (!binding || !entry || !this.holdsSeat(entry, binding.token, socket)) throw new BadInput(NOT_IN_ROOM);
     return { entry, binding };
+  }
+
+  /** Like `requireBinding`, plus the seat the binding's token holds now (lobby seats shift). */
+  private requireSeat(socket: IoSocket): { entry: RoomEntry; binding: Binding; seat: Seat } {
+    const { entry, binding } = this.requireBinding(socket);
+    const seat = entry.room.seatOf(binding.token);
+    if (seat === null) throw new BadInput(NOT_IN_ROOM);
+    return { entry, binding, seat };
   }
 
   private bind(socket: IoSocket, entry: RoomEntry, token: string): void {
