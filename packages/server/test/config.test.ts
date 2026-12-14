@@ -32,15 +32,16 @@ describe('readConfig (main.ts)', () => {
     expect(() => readConfig({ BOT_DELAY_MS: '-1' })).toThrow(/BOT_DELAY_MS/);
     expect(() => readConfig({ PARTNER_WAIT_MS: 'x' })).toThrow(/PARTNER_WAIT_MS/);
   });
-  it('TURN_TIMEOUT_MS opcional: inteiro de 0 (desliga) ao limite dos ritmos', () => {
+  it('TURN_TIMEOUT_MS opcional: 0 desliga; senao de 1000 a 60000', () => {
     expect(readConfig({})).not.toHaveProperty('turnTimeoutMs');
-    expect(readConfig({ TURN_TIMEOUT_MS: '30000' }).turnTimeoutMs).toBe(30000);
     expect(readConfig({ TURN_TIMEOUT_MS: '0' }).turnTimeoutMs).toBe(0);
-    expect(() => readConfig({ TURN_TIMEOUT_MS: '1.5' })).toThrow(/TURN_TIMEOUT_MS/);
-    expect(() => readConfig({ TURN_TIMEOUT_MS: '60001' })).toThrow(/TURN_TIMEOUT_MS/);
     expect(readConfig({ TURN_TIMEOUT_MS: '1000' }).turnTimeoutMs).toBe(1000);
-    expect(() => readConfig({ TURN_TIMEOUT_MS: '1' })).toThrow(/TURN_TIMEOUT_MS.*0 para desligar/);
-    expect(() => readConfig({ TURN_TIMEOUT_MS: '999' })).toThrow(/TURN_TIMEOUT_MS.*1000/);
+    expect(readConfig({ TURN_TIMEOUT_MS: '60000' }).turnTimeoutMs).toBe(60000);
+  });
+  it.each(['1', '999', '1.5', '-1', '60001', 'x'])('TURN_TIMEOUT_MS=%s lanca com a faixa aceita', (raw) => {
+    expect(() => readConfig({ TURN_TIMEOUT_MS: raw })).toThrow(
+      `TURN_TIMEOUT_MS inválido: ${raw} (use 0 para desligar ou de 1000 a 60000)`,
+    );
   });
   it('PORT invalida lanca', () => {
     expect(() => readConfig({ PORT: 'abc' })).toThrow(/PORT/);
