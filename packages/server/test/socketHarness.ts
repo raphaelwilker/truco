@@ -52,6 +52,8 @@ export function startServer(extra: Partial<Parameters<typeof createGameServer>[0
     nextHandDelayMs: 0,
     partnerWaitMs: 0,
     shuffler: sequenceShuffler(11),
+    // Bot partner signals off unless a test turns them on, so they never mix with a human's signals.
+    botSignalSpacingMs: 0,
     ...extra,
   });
   servers.push(server);

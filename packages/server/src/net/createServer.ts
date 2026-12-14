@@ -30,6 +30,7 @@ export const DEFAULT_BOT_DELAY_MS = 700;
 export const DEFAULT_PARTNER_WAIT_MS = 10_000;
 export const DEFAULT_NEXT_HAND_DELAY_MS = 1800;
 export const DEFAULT_TURN_TIMEOUT_MS = 30_000;
+export const DEFAULT_BOT_SIGNAL_SPACING_MS = 1200;
 export const DEFAULT_ROOM_TTL_MS = 5 * 60 * 1000;
 /** Largest socket.io message accepted; bigger ones close that connection only. */
 export const MAX_MESSAGE_BYTES = 10 * 1024;
@@ -68,6 +69,7 @@ export function createGameServer(opts: GameServerConfig): { port: number; close(
     partnerWaitMs: opts.partnerWaitMs ?? DEFAULT_PARTNER_WAIT_MS,
     nextHandDelayMs: opts.nextHandDelayMs ?? DEFAULT_NEXT_HAND_DELAY_MS,
     turnTimeoutMs: opts.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS,
+    botSignalSpacingMs: opts.botSignalSpacingMs ?? DEFAULT_BOT_SIGNAL_SPACING_MS,
     roomTtlMs: opts.roomTtlMs ?? DEFAULT_ROOM_TTL_MS,
     maxRooms: opts.maxRooms,
     trustProxyHops: opts.trustProxyHops ?? 0,

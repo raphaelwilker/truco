@@ -16,6 +16,8 @@ export interface ServerEnvConfig {
   partnerWaitMs?: number;
   /** How long a connected human has to act before the bot acts for them (0 = no limit). */
   turnTimeoutMs?: number;
+  /** Gap between a bot partner's manilha signals (0 = bots never signal). */
+  botSignalSpacingMs?: number;
 }
 
 const MAX_DELAY_MS = 60_000;
@@ -72,7 +74,8 @@ function readOrigins(raw: string | undefined, nodeEnv: string | undefined): stri
 
 /**
  * Server settings from the environment: `PORT`, `CORS_ORIGIN`, `TRUST_PROXY_HOPS`, `LOG_CLIENT_IP`, `NODE_ENV`, and
- * the optional pace `BOT_DELAY_MS`, `NEXT_HAND_DELAY_MS`, `PARTNER_WAIT_MS`, `TURN_TIMEOUT_MS`.
+ * the optional pace `BOT_DELAY_MS`, `NEXT_HAND_DELAY_MS`, `PARTNER_WAIT_MS`, `TURN_TIMEOUT_MS`,
+ * `BOT_SIGNAL_SPACING_MS`.
  */
 export function readConfig(env: Record<string, string | undefined>): ServerEnvConfig {
   const config: ServerEnvConfig = {
@@ -86,5 +89,7 @@ export function readConfig(env: Record<string, string | undefined>): ServerEnvCo
   setIfGiven(config, 'nextHandDelayMs', nextHandDelayMs);
   setIfGiven(config, 'partnerWaitMs', readBoundedInt('PARTNER_WAIT_MS', env.PARTNER_WAIT_MS, MAX_DELAY_MS, undefined));
   setIfGiven(config, 'turnTimeoutMs', readTurnTimeout(env.TURN_TIMEOUT_MS));
+  const botSignalSpacingMs = readBoundedInt('BOT_SIGNAL_SPACING_MS', env.BOT_SIGNAL_SPACING_MS, MAX_DELAY_MS, undefined);
+  setIfGiven(config, 'botSignalSpacingMs', botSignalSpacingMs);
   return config;
 }

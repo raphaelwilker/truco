@@ -427,10 +427,12 @@ export class GameServer {
       partnerWaitMs: this.opts.partnerWaitMs,
       nextHandDelayMs: this.opts.nextHandDelayMs,
       turnTimeoutMs: this.opts.turnTimeoutMs,
+      botSignalSpacingMs: this.opts.botSignalSpacingMs,
       chooseBotAction: this.opts.chooseBotAction,
       isHuman: (seat) => seatInfo(seat)?.kind === 'human',
       isConnected: (seat) => seatInfo(seat)?.connected === true,
       emit: (seat, update) => this.emitUpdate(entry, seat, update),
+      signal: (to, from, suit) => this.sendSignal(entry, to, from, suit),
       onError: () => this.onRunnerError(entry, runner),
     });
     return runner;

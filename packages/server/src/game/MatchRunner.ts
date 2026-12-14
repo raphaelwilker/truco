@@ -4,6 +4,7 @@ import {
   filterEvent,
   IllegalActionError,
   isLegal,
+  manilhasNaMao,
   parseAction,
   reduce,
   SEAT_COUNT,
@@ -19,9 +20,11 @@ import {
   type Rng,
   type Seat,
   type Shuffler,
+  type Suit,
   type Team,
 } from '@truco/engine';
 import type { Ack, GameUpdate } from '@truco/protocol';
+import { BotSignals } from './BotSignals';
 import { describeError, type Scheduler } from './scheduler';
 import { TurnDeadline } from './turnDeadline';
 import { ILLEGAL_MOVE, INVALID_ACTION, MATCH_NOT_RUNNING, MATCH_OVER, NOT_YOUR_SEAT } from '../messages';
@@ -42,6 +45,8 @@ export interface MatchTiming {
    * in their place; 0 = no limit.
    */
   turnTimeoutMs: number;
+  /** Gap between a bot partner's manilha signals at the start of a hand; 0 = bots never signal. */
+  botSignalSpacingMs: number;
 }
 
 export interface RunnerOptions extends MatchTiming {
@@ -51,6 +56,8 @@ export interface RunnerOptions extends MatchTiming {
   isHuman(seat: Seat): boolean;
   isConnected(seat: Seat): boolean;
   emit(seat: Seat, update: GameUpdate): void;
+  /** A bot's signal to its partner `to`, a connected human (checked just before the call). */
+  signal(to: Seat, from: Seat, suit: Suit): void;
   /** Injectable for tests. */
   chooseBotAction?: BotPolicy;
   /** Called once if an automatic step throws; the runner has already stopped itself. */
@@ -102,9 +109,18 @@ export class MatchRunner {
   private cancelTimer: (() => void) | null = null;
   private planKey: string | null = null;
   private readonly deadline: TurnDeadline;
+  private readonly botSignals: BotSignals;
 
   constructor(private readonly opts: RunnerOptions) {
     this.deadline = new TurnDeadline(opts.turnTimeoutMs);
+    this.botSignals = new BotSignals({
+      scheduler: opts.scheduler,
+      spacingMs: opts.botSignalSpacingMs,
+      suitsOf: (from) => this.botManilhas(from),
+      stillValid: (from, to) =>
+        this.handInProgress && this.botControlled(from) && opts.isHuman(to) && opts.isConnected(to),
+      send: (to, from, suit) => opts.signal(to, from, suit),
+    });
     const m = this.newMatch();
     this.state = m.state;
     this.pendingEvents = m.events;
@@ -131,6 +147,7 @@ export class MatchRunner {
     this.started = true;
     const events = this.pendingEvents;
     this.pendingEvents = [];
+    this.botSignals.startHand();
     this.schedule();
     this.broadcast(events);
   }
@@ -143,6 +160,7 @@ export class MatchRunner {
     this.state = m.state;
     this.pendingEvents = [];
     this.version++;
+    this.botSignals.startHand();
     this.schedule();
     this.broadcast(m.events);
   }
@@ -151,6 +169,7 @@ export class MatchRunner {
   stop(): void {
     this.stopped = true;
     this.clearTimer();
+    this.botSignals.cancel();
   }
 
   isStopped(): boolean {
@@ -190,6 +209,8 @@ export class MatchRunner {
     }
     this.state = r.state;
     this.version++;
+    if (r.events.some((e) => e.type === 'handStarted')) this.botSignals.startHand();
+    else if (!this.handInProgress) this.botSignals.cancel();
     // Schedule first: whatever an emit does, the next automatic step is already queued.
     this.schedule();
     this.broadcast(r.events, timedOutSeat);
@@ -210,6 +231,13 @@ export class MatchRunner {
 
   private botControlled(seat: Seat): boolean {
     return !this.opts.isHuman(seat) || !this.opts.isConnected(seat);
+  }
+
+  /** Manilha suits a bot-controlled `seat` signals this hand; none for humans at the table or on a mão de ferro. */
+  private botManilhas(seat: Seat): Suit[] {
+    const hand = this.state.hand;
+    if (!hand || hand.special === 'iron' || !this.botControlled(seat)) return [];
+    return manilhasNaMao(hand.hands[seat] ?? [], hand.vira);
   }
 
   private canAct(seat: Seat): boolean {

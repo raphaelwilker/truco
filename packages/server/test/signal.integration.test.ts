@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { partnerOf, SEAT_COUNT } from '@truco/engine';
+import { createDeck, manilhasNaMao, partnerOf, SEAT_COUNT, type Card } from '@truco/engine';
+import { sequenceShuffler } from './helpers';
 import { failureCode, INVALID_SIGNAL, NO_HAND_IN_PROGRESS, NOT_IN_ROOM, SIGNAL_TOO_FAST } from '../src/messages';
 import { autoPlay, connect, lastState, lastView, roomWith, sleep, startServer, testClock, waitFor, type Client } from './socketHarness';
 
@@ -10,6 +11,8 @@ const LONG_NEXT_HAND_DELAY_MS = 60_000;
 /** Time for a wrongly delivered signal to show up before asserting that nothing arrived. */
 const DELIVERY_GRACE_MS = 100;
 const MATCH_TIMEOUT_MS = 30_000;
+/** Short bot signal spacing so the test does not wait. */
+const BOT_SIGNAL_SPACING_MS = 20;
 const FULL_MATCH_TEST_TIMEOUT_MS = 60_000;
 
 const ok = { ok: true };
@@ -117,5 +120,30 @@ describe('sinais entre parceiros', () => {
     expect(await cs[0].emit('signal', { suit: 'clubs' })).toEqual(ok);
     await sleep(DELIVERY_GRACE_MS);
     for (const c of cs) expect(c.signals).toEqual([]);
+  });
+});
+
+describe('sinais do bot parceiro (servidor)', () => {
+  it('o humano recebe os naipes das manilhas do bot parceiro; o humano adversario nao recebe nenhum deles', async () => {
+    const decks: Card[][] = [];
+    // First seed whose first deal gives seat 2 a manilha.
+    let seed = 1;
+    for (; ; seed++) {
+      const probe: Card[][] = [];
+      sequenceShuffler(seed, (d) => probe.push(d))(createDeck());
+      if (manilhasNaMao(probe[0]!.slice(6, 9), probe[0]![12]!).length > 0) break;
+    }
+    const server = startServer({ shuffler: sequenceShuffler(seed, (d) => decks.push(d)), botSignalSpacingMs: BOT_SIGNAL_SPACING_MS });
+    const { clients: cs } = await roomWith(server.port, 1);
+    const [a, b] = cs as [Client, Client];
+    expect((await a.emit('startMatch')).ok).toBe(true);
+    await waitFor(() => decks.length > 0);
+    const expected = manilhasNaMao(decks[0]!.slice(6, 9), decks[0]![12]!);
+    await waitFor(() => a.signals.length === expected.length);
+    expect(a.signals).toEqual(expected.map((suit) => ({ from: 2, suit })));
+    await sleep(DELIVERY_GRACE_MS);
+    // Seat 1 is seat 2's opponent: it may only hear from its own partner, the bot at seat 3.
+    expect(b.signals.every((m) => m.from === 3)).toBe(true);
+    expect(a.signals).toHaveLength(expected.length);
   });
 });
