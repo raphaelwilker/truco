@@ -23,6 +23,7 @@ import {
 } from '@truco/engine';
 import type { Ack, GameUpdate } from '@truco/protocol';
 import { describeError, type Scheduler } from './scheduler';
+import { TurnDeadline } from './turnDeadline';
 import { ILLEGAL_MOVE, INVALID_ACTION, MATCH_NOT_RUNNING, MATCH_OVER, NOT_YOUR_SEAT } from '../messages';
 
 /** Chooses a bot's action from its view (the engine's `chooseAction` by default). */
@@ -93,10 +94,10 @@ export class MatchRunner {
   private version = 0;
   private cancelTimer: (() => void) | null = null;
   private planKey: string | null = null;
-  /** When the time limit of the current state (`version`) ends; fixed so reconnecting never extends it. */
-  private deadline: { version: number; at: number } | null = null;
+  private readonly deadline: TurnDeadline;
 
   constructor(private readonly opts: RunnerOptions) {
+    this.deadline = new TurnDeadline(opts.turnTimeoutMs);
     const m = this.newMatch();
     this.state = m.state;
     this.pendingEvents = m.events;
@@ -237,15 +238,8 @@ export class MatchRunner {
 
   /** The bot acts for the first of `seats` (connected humans) when this state's time limit ends, unless that is off. */
   private planTimeout(seats: Seat[]): Plan | null {
-    if (this.opts.turnTimeoutMs === 0 || seats.length === 0) return null;
-    const now = this.opts.scheduler.now();
-    return { kind: 'timeout', seats, delay: Math.max(0, this.deadlineFor(now) - now) };
-  }
-
-  /** The time limit of the current state: set the first time it is asked for, then kept until the state changes. */
-  private deadlineFor(now: number): number {
-    if (this.deadline?.version !== this.version) this.deadline = { version: this.version, at: now + this.opts.turnTimeoutMs };
-    return this.deadline.at;
+    if (!this.deadline.enabled || seats.length === 0) return null;
+    return { kind: 'timeout', seats, delay: this.deadline.remainingMs(this.version, this.opts.scheduler.now()) };
   }
 
   /** Recomputes the next automatic step. An identical plan for the same state keeps its running timer. */
@@ -291,7 +285,7 @@ export class MatchRunner {
     if (timedOut) {
       // The humans can still act; give them a fresh time limit rather than retrying at once.
       console.error('MatchRunner: no bot could act for a timed-out seat; starting a new time limit');
-      this.deadline = null;
+      this.deadline.restart();
       this.schedule();
       return;
     }
