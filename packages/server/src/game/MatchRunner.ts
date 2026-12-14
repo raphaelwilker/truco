@@ -72,7 +72,8 @@ function planKey(plan: Plan, version: number): string {
 
 /**
  * The seats of `team` in the order they would answer: for a bet, starting right after `requester` (the next to play
- * in the turn order); for an eleven decision (no requester), in seat order.
+ * in the turn order). An eleven decision has no requester and either seat of the team may decide, so seat order is
+ * an arbitrary but deterministic choice.
  */
 function answerOrder(team: Team, requester: Seat | null): Seat[] {
   const first = requester === null ? 0 : requester + 1;
