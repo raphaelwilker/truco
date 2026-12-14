@@ -86,6 +86,8 @@ export class TableScene extends Phaser.Scene {
 
   create(data?: TableSceneInput): void {
     const fast = isFastMode();
+    // Set before anything is built: Phaser reuses this instance, so a local match must not see the last online session.
+    this.session = data?.mode === 'online' ? data.session : null;
     if (fast) zeroDurations();
     this.queue = new EventQueue();
     this.latest = null;
@@ -108,7 +110,7 @@ export class TableScene extends Phaser.Scene {
       badges.set(seat, new SeatBadge(this, seat, p.x, p.y, identityAt(seats, seat)));
       hands.set(seat, new HandView(this, seat));
     }
-    const hud = new Hud(this);
+    const hud = new Hud(this, this.session);
     this.badges = badges;
     this.ctx = new TableContext(this, hands, hud, badges);
     this.buttons = new ActionButtons(this);
@@ -127,10 +129,8 @@ export class TableScene extends Phaser.Scene {
     if (data?.mode === 'online') {
       // The connection belongs to the session: stop() on this transport only detaches its listeners.
       this.transport = data.transport;
-      this.session = data.session;
       this.watchRoom(data.session);
     } else {
-      this.session = null;
       this.transport = new LocalTransport({
         seed: data?.seed ?? newMatchSeed(),
         initialScores: initialScoresFromUrl(),

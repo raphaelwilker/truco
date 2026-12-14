@@ -7,6 +7,8 @@ import { HelpPanel } from './HelpPanel';
 import { applySoundSetting } from './sfx';
 import { isSoundOn, toggleSound } from './SoundToggle';
 import { makeText } from './text';
+import type { NetworkSession } from '../network/NetworkSession';
+import { ChatButton } from './ChatButton';
 
 export const TEAM_COLOR: Record<Team, number> = { 0: 0xd8322f, 1: 0x2f6fe0 };
 
@@ -18,8 +20,14 @@ export class Hud {
   private readonly scores: [Phaser.GameObjects.Text, Phaser.GameObjects.Text];
   private readonly cx = PANEL.x + PANEL.width / 2;
   readonly help: HelpPanel;
+  /** Online only: the active chat button (null in the local match, where chat is off). */
+  readonly chat: ChatButton | null = null;
 
-  constructor(private readonly scene: Phaser.Scene) {
+  /** `session`: the online seat's session (chat on), or null for the local match (chat off, with a tip). */
+  constructor(
+    private readonly scene: Phaser.Scene,
+    session: NetworkSession | null = null,
+  ) {
     const { x, y, width: w, height: h } = PANEL;
     const cx = this.cx;
     const g = scene.add.graphics();
@@ -39,7 +47,10 @@ export class Hud {
     };
     this.scores = [box(0, y + 366), box(1, y + 406)];
     this.help = new HelpPanel(scene);
-    this.icons();
+    if (session) {
+      this.icons(false);
+      this.chat = new ChatButton(scene, 1234, 46, session);
+    } else this.icons(true);
   }
 
   update(view: Pick<PlayerView, 'trickResults' | 'stake' | 'scores'>): void {
@@ -78,11 +89,12 @@ export class Hud {
     }
   }
 
-  private icons(): void {
+  /** Sound, help and (with `inactiveChat`, the local match) the disabled chat icon; online, `ChatButton` draws the chat. */
+  private icons(inactiveChat: boolean): void {
     const y = 46;
     const xs = [1138, 1186, 1234];
     const g = this.scene.add.graphics();
-    xs.forEach((x, i) => {
+    (inactiveChat ? xs : xs.slice(0, 2)).forEach((x, i) => {
       g.fillStyle(0x000000, 0.4).fillCircle(x + 1, y + 3, 19);
       g.fillStyle(i === 2 ? 0x4a4038 : 0xf0ece2, 1).fillCircle(x, y, 19);
     });
@@ -93,13 +105,15 @@ export class Hud {
     g.lineStyle(2, dark, 1).beginPath().arc(xs[0]! + 4, y, 7, -0.9, 0.9).strokePath();
     // help: "?"
     makeText(this.scene, xs[1]!, y + 1, '?', 26, '#2c1b10');
-    // chat (inactive in phase 1): bubble
-    g.fillStyle(0x8f857a, 1).fillRoundedRect(xs[2]! - 11, y - 9, 22, 15, 5).fillTriangle(xs[2]! - 5, y + 5, xs[2]! - 2, y + 5, xs[2]! - 7, y + 11);
-    this.behaviours(xs, y);
+    // chat (inactive in the local match): bubble
+    if (inactiveChat) {
+      g.fillStyle(0x8f857a, 1).fillRoundedRect(xs[2]! - 11, y - 9, 22, 15, 5).fillTriangle(xs[2]! - 5, y + 5, xs[2]! - 2, y + 5, xs[2]! - 7, y + 11);
+    }
+    this.behaviours(xs, y, inactiveChat);
   }
 
-  /** Click targets: sound toggles the global flag, help opens the panel, chat is disabled with a tooltip. */
-  private behaviours(xs: number[], y: number): void {
+  /** Click targets: sound toggles the global flag, help opens the panel; a disabled chat gets a tooltip. */
+  private behaviours(xs: number[], y: number, inactiveChat: boolean): void {
     const s = this.scene;
     const slash = s.add.graphics();
     const drawSlash = (): void => {
@@ -119,6 +133,7 @@ export class Hud {
       drawSlash();
     });
     zone(xs[1]!, 'pointer').on('pointerdown', () => this.help.toggle());
+    if (!inactiveChat) return;
     const tip = makeText(s, xs[2]! + 28, y + 36, 'disponível no multiplayer', 14, '#f7f1df', {
       backgroundColor: '#000000cc',
       padding: { x: 8, y: 4 },

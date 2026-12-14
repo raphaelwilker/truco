@@ -6,6 +6,7 @@ import { lobbySeatLine } from '../ui/seatNames';
 import { TableBackground } from '../ui/TableBackground';
 import { bigButton } from '../ui/bigButton';
 import { makeText } from '../ui/text';
+import { ChatButton } from '../ui/ChatButton';
 import { exposeSessionHooks, isCreator, leaveToMenu, startOnlineTable, untilShutdown, watchConnection, type OnlineSceneData } from './online';
 import { devExpose, markScene } from '../devHooks';
 
@@ -38,6 +39,7 @@ export class LobbyScene extends Phaser.Scene {
     makeText(this, cx, 230, 'Passe o código para quem vai jogar com você', 18, '#c9b89f');
     this.statusText = makeText(this, cx, 680, '', 18, '#ffb4a8');
     bigButton(this, 1130, 660, 'Sair', () => this.leave(), { width: 160, height: 54, fontSize: 24 });
+    new ChatButton(this, 1234, 46, this.session);
 
     untilShutdown(
       this,
