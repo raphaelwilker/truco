@@ -14,6 +14,8 @@ export interface ServerEnvConfig {
   botDelayMs?: number;
   nextHandDelayMs?: number;
   partnerWaitMs?: number;
+  /** How long a connected human has to act before the bot acts for them (0 = no limit). */
+  turnTimeoutMs?: number;
 }
 
 const MAX_DELAY_MS = 60_000;
@@ -45,7 +47,8 @@ function readOrigins(raw: string | undefined, nodeEnv: string | undefined): stri
 
 /**
  * Server settings from the environment: `PORT`, `CORS_ORIGIN`, `TRUST_PROXY_HOPS`, `LOG_CLIENT_IP`, `NODE_ENV`, and the optional
- * pace `BOT_DELAY_MS`, `NEXT_HAND_DELAY_MS`, `PARTNER_WAIT_MS`.
+ * pace `BOT_DELAY_MS`, `NEXT_HAND_DELAY_MS`, `PARTNER_WAIT_MS`,
+ * `TURN_TIMEOUT_MS`.
  */
 export function readConfig(env: Record<string, string | undefined>): ServerEnvConfig {
   const config: ServerEnvConfig = {
@@ -58,8 +61,10 @@ export function readConfig(env: Record<string, string | undefined>): ServerEnvCo
   const botDelayMs = readBoundedInt('BOT_DELAY_MS', env.BOT_DELAY_MS, MAX_DELAY_MS, undefined);
   const nextHandDelayMs = readBoundedInt('NEXT_HAND_DELAY_MS', env.NEXT_HAND_DELAY_MS, MAX_DELAY_MS, undefined);
   const partnerWaitMs = readBoundedInt('PARTNER_WAIT_MS', env.PARTNER_WAIT_MS, MAX_DELAY_MS, undefined);
+  const turnTimeoutMs = readBoundedInt('TURN_TIMEOUT_MS', env.TURN_TIMEOUT_MS, MAX_DELAY_MS, undefined);
   if (botDelayMs !== undefined) config.botDelayMs = botDelayMs;
   if (nextHandDelayMs !== undefined) config.nextHandDelayMs = nextHandDelayMs;
   if (partnerWaitMs !== undefined) config.partnerWaitMs = partnerWaitMs;
+  if (turnTimeoutMs !== undefined) config.turnTimeoutMs = turnTimeoutMs;
   return config;
 }
