@@ -43,7 +43,7 @@ export interface GameUpdate {
   view: PlayerView;
   events: GameEvent[];
   /** Set when this change was made by the bot for a connected human whose time to act ran out. */
-  timedOut?: Seat;
+  timedOutSeat?: Seat;
 }
 
 type JoinAck = (a: Ack<{ code: string; token: string; seat: Seat }>) => void;

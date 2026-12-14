@@ -431,10 +431,10 @@ describe('MatchRunner: resposta de truco', () => {
 });
 
 /** Updates (as seen by seat 0) made by the bot for a timed-out human. */
-const timedOutUpdates = (emits: Emitted[]) => emits.filter((e) => e.seat === 0 && e.update.timedOut !== undefined);
+const timedOutUpdates = (emits: Emitted[]) => emits.filter((e) => e.seat === 0 && e.update.timedOutSeat !== undefined);
 
 describe('MatchRunner: tempo limite da vez', () => {
-  it('humano conectado parado: aos turnTimeoutMs o bot joga uma vez por ele, com a marca timedOut', () => {
+  it('humano conectado parado: aos turnTimeoutMs o bot joga uma vez por ele, com a marca timedOutSeat', () => {
     const { runner, sched, emits } = setup({ humans: [0], turnTimeoutMs: TURN_TIMEOUT });
     runner.start();
     expect(runner.viewFor(0).turn).toBe(0);
@@ -443,14 +443,14 @@ describe('MatchRunner: tempo limite da vez', () => {
     expect(emits.length).toBe(n);
     sched.advance(1);
     const late = emits.slice(n);
-    expect(late.map((e) => e.update.timedOut)).toEqual([0, 0, 0, 0]);
+    expect(late.map((e) => e.update.timedOutSeat)).toEqual([0, 0, 0, 0]);
     expect(late.some((e) => e.update.events.some((ev) => 'seat' in ev && ev.seat === 0))).toBe(true);
     expect(runner.viewFor(0).turn).not.toBe(0);
 
     const m = emits.length;
     sched.advance(BOT_DELAY); // os bots seguem no ritmo normal, sem a marca
     expect(emits.length).toBeGreaterThan(m);
-    expect(emits.slice(m).every((e) => e.update.timedOut === undefined)).toBe(true);
+    expect(emits.slice(m).every((e) => e.update.timedOutSeat === undefined)).toBe(true);
   });
 
   it('humano age antes do prazo: nada automatico; o proximo humano ganha prazo cheio', () => {
@@ -463,7 +463,7 @@ describe('MatchRunner: tempo limite da vez', () => {
     sched.advance(TURN_TIMEOUT - 1);
     expect(emits.length).toBe(n);
     sched.advance(1);
-    expect(timedOutUpdates(emits).map((e) => e.update.timedOut)).toEqual([1]);
+    expect(timedOutUpdates(emits).map((e) => e.update.timedOutSeat)).toEqual([1]);
   });
 
   it('conexao de outro assento mudando nao reinicia o prazo', () => {
@@ -476,7 +476,7 @@ describe('MatchRunner: tempo limite da vez', () => {
     sched.advance(TURN_TIMEOUT / 2 - 1);
     expect(emits.length).toBe(n);
     sched.advance(1);
-    expect(timedOutUpdates(emits).map((e) => e.update.timedOut)).toEqual([0]);
+    expect(timedOutUpdates(emits).map((e) => e.update.timedOutSeat)).toEqual([0]);
   });
 
   it('cair e voltar durante a propria vez nao renova o prazo', () => {
@@ -490,7 +490,7 @@ describe('MatchRunner: tempo limite da vez', () => {
     sched.advance(BOT_DELAY + BOT_DELAY / 2 - 1);
     expect(emits.length).toBe(n);
     sched.advance(1);
-    expect(timedOutUpdates(emits).map((e) => e.update.timedOut)).toEqual([0]);
+    expect(timedOutUpdates(emits).map((e) => e.update.timedOutSeat)).toEqual([0]);
   });
 
   it('bot sem jogada no fim do prazo: registra e abre novo prazo, sem laco', () => {
@@ -539,7 +539,7 @@ describe('MatchRunner: tempo limite da vez', () => {
     expect(ctx.runner.viewFor(0).pendingBet?.requester).toBe(1);
     ctx.sched.advance(1);
     expect(answeredBy2(ctx.runner.viewFor(0))).toBe(true);
-    expect(timedOutUpdates(ctx.emits).map((e) => e.update.timedOut)).toEqual([2]);
+    expect(timedOutUpdates(ctx.emits).map((e) => e.update.timedOutSeat)).toEqual([2]);
   });
 
   it('parceiro cai e volta durante o prazo do truco: o prazo da dupla nao e renovado', () => {
@@ -554,7 +554,7 @@ describe('MatchRunner: tempo limite da vez', () => {
     ctx.sched.advance(remaining / 2 - 1);
     expect(ctx.emits.length).toBe(n);
     ctx.sched.advance(1);
-    expect(timedOutUpdates(ctx.emits).map((e) => e.update.timedOut)).toEqual([2]);
+    expect(timedOutUpdates(ctx.emits).map((e) => e.update.timedOutSeat)).toEqual([2]);
   });
 
   it('humano responde o truco antes do prazo: o prazo da dupla e cancelado', () => {
@@ -566,7 +566,7 @@ describe('MatchRunner: tempo limite da vez', () => {
     ctx.sched.advance(TURN_TIMEOUT - 1); // so corre o prazo novo do humano 1, na vez dele
     expect(timedOutUpdates(ctx.emits)).toHaveLength(0);
     ctx.sched.advance(1);
-    expect(timedOutUpdates(ctx.emits).map((e) => e.update.timedOut)).toEqual([1]);
+    expect(timedOutUpdates(ctx.emits).map((e) => e.update.timedOutSeat)).toEqual([1]);
   });
 
   it('truco pedido na propria vez nao abre prazo para quem pediu enquanto a resposta pende', () => {
@@ -579,7 +579,7 @@ describe('MatchRunner: tempo limite da vez', () => {
     expect(timedOutUpdates(emits)).toHaveLength(0);
     expect(runner.viewFor(1).pendingBet?.requester).toBe(1);
     sched.advance(1);
-    expect(timedOutUpdates(emits).map((e) => e.update.timedOut)).toEqual([2]); // a dupla 0, nao o 1
+    expect(timedOutUpdates(emits).map((e) => e.update.timedOutSeat)).toEqual([2]); // a dupla 0, nao o 1
   });
 
   it('nenhum timer pendente apos matchOver', () => {
@@ -601,7 +601,7 @@ describe('MatchRunner: tempo limite da vez', () => {
     sched.advance(TURN_TIMEOUT - 1); // o prazo antigo nao dispara; o novo e cheio
     expect(emits.length).toBe(n);
     sched.advance(1);
-    expect(timedOutUpdates(emits).map((e) => e.update.timedOut)).toEqual([0]);
+    expect(timedOutUpdates(emits).map((e) => e.update.timedOutSeat)).toEqual([0]);
   });
 
   it('dupla com humano e bot: o parceiro bot ainda responde aos partnerWaitMs', () => {
@@ -627,7 +627,7 @@ describe('MatchRunner: tempo limite da vez', () => {
     expect(emits.length).toBe(n);
     sched.advance(1);
     expect(runner.phase).not.toBe('elevenDecision');
-    expect(timedOutUpdates(emits).map((e) => e.update.timedOut)).toEqual([0]);
+    expect(timedOutUpdates(emits).map((e) => e.update.timedOutSeat)).toEqual([0]);
   });
 });
 

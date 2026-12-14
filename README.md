@@ -18,7 +18,7 @@ npm run dev -w @truco/server      # http://localhost:3001 (PORT, CORS_ORIGIN opc
 npm run dev -w @truco/client      # http://localhost:5173
 ```
 
-Na partida online, um humano conectado tem `TURN_TIMEOUT_MS` (padrão 30000 ms; `0` desliga) para jogar ou responder truco/mão de onze; esgotado o prazo, o bot faz uma única jogada por ele e o `update` vem com `timedOut` (o assento).
+Na partida online, um humano conectado tem `TURN_TIMEOUT_MS` (padrão 30000 ms; `0` desliga) para jogar ou responder truco/mão de onze; esgotado o prazo, o bot faz uma única jogada por ele e o `update` vem com `timedOutSeat` (o assento).
 
 No cliente, "Criar sala" fala com `VITE_SERVER_URL` (padrão `http://localhost:3001` em dev). Em produção o cliente fica no GitHub Pages e o servidor no Render: veja `render.yaml` e `docs/superpowers/notes/2026-12-13-deploy-fase2.md` (passos manuais). A variável de Actions `SERVER_URL` (https) é obrigatória: sem ela o workflow do Pages falha de propósito.
 

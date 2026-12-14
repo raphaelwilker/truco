@@ -164,8 +164,8 @@ export class MatchRunner {
     this.schedule();
   }
 
-  /** `timedOut`: the seat whose time ran out, when the bot is acting in its place. */
-  private apply(action: Action, timedOut?: Seat): boolean {
+  /** `timedOutSeat`: the seat whose time ran out, when the bot is acting in its place. */
+  private apply(action: Action, timedOutSeat?: Seat): boolean {
     if (this.stopped) return false;
     let r: { state: MatchState; events: GameEvent[] };
     try {
@@ -178,14 +178,14 @@ export class MatchRunner {
     this.version++;
     // Schedule first: whatever an emit does, the next automatic step is already queued.
     this.schedule();
-    this.broadcast(r.events, timedOut);
+    this.broadcast(r.events, timedOutSeat);
     return true;
   }
 
-  private broadcast(events: GameEvent[], timedOut?: Seat): void {
+  private broadcast(events: GameEvent[], timedOutSeat?: Seat): void {
     for (const seat of SEATS) {
       const update: GameUpdate = { view: viewFor(this.state, seat), events: events.map((e) => filterEvent(e, seat)) };
-      if (timedOut !== undefined) update.timedOut = timedOut;
+      if (timedOutSeat !== undefined) update.timedOutSeat = timedOutSeat;
       try {
         this.opts.emit(seat, update);
       } catch (e) {

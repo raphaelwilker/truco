@@ -356,13 +356,13 @@ describe('servidor socket.io: partida', () => {
 });
 
 describe('servidor socket.io: tempo limite da vez', () => {
-  it('humano conectado parado: o bot age por ele e todos recebem o update com timedOut', async () => {
+  it('humano conectado parado: o bot age por ele e todos recebem o update com timedOutSeat', async () => {
     const server = startServer({ turnTimeoutMs: SHORT_TURN_TIMEOUT_MS });
     const { clients: cs } = await roomWith(server.port, 1);
     const [a, b] = cs as [Client, Client];
     expect((await a.emit('startMatch')).ok).toBe(true);
-    await waitFor(() => a.updates.some((u) => u.timedOut === 0));
-    await waitFor(() => b.updates.some((u) => u.timedOut === 0));
+    await waitFor(() => a.updates.some((u) => u.timedOutSeat === 0));
+    await waitFor(() => b.updates.some((u) => u.timedOutSeat === 0));
     expect(lastState(a)!.seats[0]!.connected).toBe(true);
   });
 });
