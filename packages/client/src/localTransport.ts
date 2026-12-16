@@ -17,6 +17,7 @@ import {
   type Team,
 } from '@truco/engine';
 import { MATCH_CLOSED, type GameTransport, type GameUpdate, type SendResult } from './transport';
+import { isHandInProgress } from './handPhase';
 
 export interface LocalTransportOptions {
   seed: number;
@@ -76,7 +77,7 @@ export class LocalTransport implements GameTransport {
   partnerManilhas(): Suit[] {
     const { phase, hand } = this.state;
     if (!this.started || this.stopped || !hand || hand.special === 'iron') return [];
-    if (phase !== 'inHand' && phase !== 'elevenDecision') return [];
+    if (!isHandInProgress(phase)) return [];
     return manilhaSuitsIn(hand.hands[partnerOf(this.humanSeat)] ?? [], hand.vira);
   }
 
