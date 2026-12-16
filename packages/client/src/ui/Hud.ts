@@ -1,12 +1,14 @@
 import Phaser from 'phaser';
 import type { PlayerView, Team, TrickResult } from '@truco/engine';
-import { PANEL } from '../layout';
+import { CHAT_ICON, DEPTH, PANEL } from '../layout';
 import { pontoLabel } from './stakeLabel';
 import { displayScore } from './score';
 import { HelpPanel } from './HelpPanel';
 import { applySoundSetting } from './sfx';
 import { isSoundOn, toggleSound } from './SoundToggle';
 import { makeText } from './text';
+import type { NetworkSession } from '../network/NetworkSession';
+import { ChatButton, drawChatIcon } from './ChatButton';
 
 export const TEAM_COLOR: Record<Team, number> = { 0: 0xd8322f, 1: 0x2f6fe0 };
 
@@ -19,7 +21,11 @@ export class Hud {
   private readonly cx = PANEL.x + PANEL.width / 2;
   readonly help: HelpPanel;
 
-  constructor(private readonly scene: Phaser.Scene) {
+  /** `session`: the online seat's session (chat on), or null for the local match (chat off, with a tip). */
+  constructor(
+    private readonly scene: Phaser.Scene,
+    session: NetworkSession | null = null,
+  ) {
     const { x, y, width: w, height: h } = PANEL;
     const cx = this.cx;
     const g = scene.add.graphics();
@@ -39,7 +45,9 @@ export class Hud {
     };
     this.scores = [box(0, y + 366), box(1, y + 406)];
     this.help = new HelpPanel(scene);
-    this.icons();
+    this.soundAndHelpIcons();
+    if (session) new ChatButton(scene, CHAT_ICON.x, CHAT_ICON.y, session);
+    else this.inactiveChatIcon();
   }
 
   update(view: Pick<PlayerView, 'trickResults' | 'stake' | 'scores'>): void {
@@ -78,56 +86,58 @@ export class Hud {
     }
   }
 
-  private icons(): void {
-    const y = 46;
-    const xs = [1138, 1186, 1234];
-    const g = this.scene.add.graphics();
-    xs.forEach((x, i) => {
+  /** Sound (toggles the global flag; a red slash when off) and help (opens the panel), left of the chat icon. */
+  private soundAndHelpIcons(): void {
+    const s = this.scene;
+    const y = CHAT_ICON.y;
+    const [sound, help] = [CHAT_ICON.x - 96, CHAT_ICON.x - 48];
+    const g = s.add.graphics();
+    for (const x of [sound, help]) {
       g.fillStyle(0x000000, 0.4).fillCircle(x + 1, y + 3, 19);
-      g.fillStyle(i === 2 ? 0x4a4038 : 0xf0ece2, 1).fillCircle(x, y, 19);
-    });
+      g.fillStyle(0xf0ece2, 1).fillCircle(x, y, 19);
+    }
     const dark = 0x2c1b10;
     // sound: speaker + waves
-    g.fillStyle(dark, 1).fillRect(xs[0]! - 9, y - 4, 5, 8).fillTriangle(xs[0]! - 4, y - 4, xs[0]! + 4, y - 10, xs[0]! + 4, y + 10);
-    g.fillTriangle(xs[0]! - 4, y + 4, xs[0]! - 4, y - 4, xs[0]! + 4, y + 10);
-    g.lineStyle(2, dark, 1).beginPath().arc(xs[0]! + 4, y, 7, -0.9, 0.9).strokePath();
+    g.fillStyle(dark, 1).fillRect(sound - 9, y - 4, 5, 8).fillTriangle(sound - 4, y - 4, sound + 4, y - 10, sound + 4, y + 10);
+    g.fillTriangle(sound - 4, y + 4, sound - 4, y - 4, sound + 4, y + 10);
+    g.lineStyle(2, dark, 1).beginPath().arc(sound + 4, y, 7, -0.9, 0.9).strokePath();
     // help: "?"
-    makeText(this.scene, xs[1]!, y + 1, '?', 26, '#2c1b10');
-    // chat (inactive in phase 1): bubble
-    g.fillStyle(0x8f857a, 1).fillRoundedRect(xs[2]! - 11, y - 9, 22, 15, 5).fillTriangle(xs[2]! - 5, y + 5, xs[2]! - 2, y + 5, xs[2]! - 7, y + 11);
-    this.behaviours(xs, y);
-  }
-
-  /** Click targets: sound toggles the global flag, help opens the panel, chat is disabled with a tooltip. */
-  private behaviours(xs: number[], y: number): void {
-    const s = this.scene;
+    makeText(s, help, y + 1, '?', 26, '#2c1b10');
     const slash = s.add.graphics();
     const drawSlash = (): void => {
       slash.clear();
       if (isSoundOn()) return;
-      slash.lineStyle(7, 0xf0ece2, 1).lineBetween(xs[0]! - 11, y + 11, xs[0]! + 11, y - 11);
-      slash.lineStyle(3, 0xd8322f, 1).lineBetween(xs[0]! - 11, y + 11, xs[0]! + 11, y - 11);
+      slash.lineStyle(7, 0xf0ece2, 1).lineBetween(sound - 11, y + 11, sound + 11, y - 11);
+      slash.lineStyle(3, 0xd8322f, 1).lineBetween(sound - 11, y + 11, sound + 11, y - 11);
     };
     drawSlash();
-    const zone = (x: number, cursor: string): Phaser.GameObjects.Zone => {
-      const z = s.add.zone(x, y, 44, 44).setInteractive({ useHandCursor: cursor === 'pointer' });
-      return z;
-    };
-    zone(xs[0]!, 'pointer').on('pointerdown', () => {
+    iconZone(s, sound, y, true).on('pointerdown', () => {
       toggleSound();
       applySoundSetting(s);
       drawSlash();
     });
-    zone(xs[1]!, 'pointer').on('pointerdown', () => this.help.toggle());
-    const tip = makeText(s, xs[2]! + 28, y + 36, 'disponível no multiplayer', 14, '#f7f1df', {
+    iconZone(s, help, y, true).on('pointerdown', () => this.help.toggle());
+  }
+
+  /** Local match: the chat icon greyed out, with a "disponível no multiplayer" tooltip on hover. */
+  private inactiveChatIcon(): void {
+    const s = this.scene;
+    const { x, y } = CHAT_ICON;
+    drawChatIcon(s.add.graphics(), x, y, false);
+    const tip = makeText(s, x + 28, y + 36, 'disponível no multiplayer', 14, '#f7f1df', {
       backgroundColor: '#000000cc',
       padding: { x: 8, y: 4 },
     })
       .setOrigin(1, 0.5)
-      .setDepth(250)
+      .setDepth(DEPTH.chatButton)
       .setVisible(false);
-    const chat = zone(xs[2]!, 'default');
+    const chat = iconZone(s, x, y, false);
     chat.on('pointerover', () => tip.setVisible(true));
     chat.on('pointerout', () => tip.setVisible(false));
   }
+}
+
+/** Click target over a top-right icon. */
+function iconZone(scene: Phaser.Scene, x: number, y: number, active: boolean): Phaser.GameObjects.Zone {
+  return scene.add.zone(x, y, 44, 44).setInteractive({ useHandCursor: active });
 }

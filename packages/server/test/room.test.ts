@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeName, Room } from '../src/rooms/Room';
+import { normalizeName, Room, stripUnsafe } from '../src/rooms/Room';
 import {
   DEFAULT_PLAYER_NAME,
   MATCH_ALREADY_STARTED,
@@ -158,5 +158,28 @@ describe('criador = menor assento humano conectado', () => {
     expect(room.hasHumans()).toBe(true);
     room.leaveLobby(toks[0]!);
     expect(room.hasHumans()).toBe(false);
+  });
+});
+
+describe('stripUnsafe', () => {
+  it('remove controle, separadores de linha, bidi e demais caracteres de formato', () => {
+    expect(stripUnsafe('a\u0007\n\u2028\u202E\u2066b\u200E\u200F\u061C\u200B\uFEFF\u2060c')).toBe('abc');
+    expect(normalizeName('\u200B\u200E')).toBe(DEFAULT_PLAYER_NAME);
+  });
+  it('mantem ZWJ e tags de emoji; nome so de invisiveis vira o padrao', () => {
+    const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}';
+    expect(stripUnsafe(family)).toBe(family);
+    expect(stripUnsafe('\u{1F3F4}\u{E0067}\u{E007F}')).toBe('\u{1F3F4}\u{E0067}\u{E007F}');
+    expect(normalizeName(`Ana ${family}`)).toBe(`Ana ${family}`);
+    expect(normalizeName('\u200D\u200D')).toBe(DEFAULT_PLAYER_NAME);
+    expect(normalizeName(' \u200D \u{E0067} ')).toBe(DEFAULT_PLAYER_NAME);
+  });
+});
+
+describe('Room.seatName', () => {
+  it('nome do assento, ou vazio se nao ha ninguem', () => {
+    const { room } = joined(2);
+    expect(room.seatName(1)).toBe('P1');
+    expect(room.seatName(3)).toBe('');
   });
 });

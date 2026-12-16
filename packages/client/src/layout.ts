@@ -26,8 +26,12 @@ export const SCALE = {
   collect: 0.5 / TEXTURE_SCALE,
 } as const;
 
-/** Depth (z-order) of the table centre: the face-up vira, then the deck pile on top of it (below every played card). */
-export const DEPTH = { vira: 5, deck: 6 } as const;
+/**
+ * Depth (z-order). The table centre: the face-up vira, then the deck pile on top of it (below every played card).
+ * Above the table: the partner's signal face, the chat button, the signal button (its faces and refusal notice),
+ * then the open chat (below the "Reconectando…" overlay).
+ */
+export const DEPTH = { vira: 5, deck: 6, signalBubble: 240, chatButton: 250, signals: 260, chatPanel: 800 } as const;
 
 export interface Point {
   x: number;
@@ -160,6 +164,10 @@ export function viraPairRect(): { x: number; y: number; width: number; height: n
 
 /** Box that contains the vira and the whole deck pile (derived from their rotated corners). */
 export const VIRA_PAIR_RECT = viraPairRect();
+/** The chat button, top right (the HUD's third icon on the table, alone in the lobby and end screens). */
+export const CHAT_ICON = { x: 1234, y: 46 } as const;
+/** Where a refused signal's reason shows (left end of the line), above the open row of faces. */
+export const SIGNAL_NOTICE = { x: 20, y: 412 } as const;
 /** Centre of the lower-left round buttons. */
 export const BUTTONS = { truco: { x: 200, y: 640 }, run: { x: 90, y: 640 } } as const;
 

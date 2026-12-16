@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { GameEvent, PlayerView } from '@truco/engine';
+import { createMatch, manilhaSuitsIn, type GameEvent, type PlayerView, type Suit } from '@truco/engine';
 import { LocalTransport } from '../src/localTransport';
 
 type Update = { view: PlayerView; events: GameEvent[] };
@@ -187,5 +187,72 @@ describe('LocalTransport', () => {
     }
     expect((last as unknown as PlayerView).phase).toBe('matchOver');
     expect(console.error).not.toHaveBeenCalled();
+  });
+});
+
+describe('LocalTransport.partnerManilhas', () => {
+  /** The partner's (seat 2) manilha suits in the first hand dealt for `seed`, read straight from the engine. */
+  const firstHandPartnerManilhas = (seed: number, initialScores?: [number, number]): Suit[] => {
+    const hand = createMatch({ seed, initialScores }).state.hand!;
+    return manilhaSuitsIn(hand.hands[2]!, hand.vira);
+  };
+  /** The first seed (bounded search) whose first hand matches `wanted`. */
+  const findSeed = (wanted: (seed: number) => boolean): number => {
+    for (let seed = 1; seed < 500; seed++) if (wanted(seed)) return seed;
+    throw new Error('no seed found');
+  };
+  /** A seed whose first hand gives the partner at least one manilha (so the check cannot pass with `[]`). */
+  const seedWithPartnerManilha = (initialScores?: [number, number]): number =>
+    findSeed((seed) => firstHandPartnerManilhas(seed, initialScores).length > 0);
+
+  it("returns the suits of the partner's manilhas in the current hand", () => {
+    const seed = seedWithPartnerManilha();
+    const expected = firstHandPartnerManilhas(seed);
+    const t = new LocalTransport({ seed, botDelayMs: 0 });
+    t.start();
+    expect(t.partnerManilhas()).toEqual(expected);
+  });
+
+  it('is [] for a hand where the partner holds no manilha', () => {
+    const seed = findSeed((s) => firstHandPartnerManilhas(s).length === 0);
+    const t = new LocalTransport({ seed, botDelayMs: 0 });
+    t.start();
+    expect(t.partnerManilhas()).toEqual([]);
+  });
+
+  it('also on a mão de onze (the hand is being decided or played)', () => {
+    const seed = seedWithPartnerManilha([11, 5]);
+    const t = new LocalTransport({ seed, botDelayMs: 0, initialScores: [11, 5] });
+    t.start();
+    expect(t.partnerManilhas()).toEqual(firstHandPartnerManilhas(seed, [11, 5]));
+  });
+
+  it('is [] on a mão de ferro (11 x 11)', () => {
+    const seed = seedWithPartnerManilha([11, 11]);
+    const t = new LocalTransport({ seed, botDelayMs: 0, initialScores: [11, 11] });
+    t.start();
+    expect(t.partnerManilhas()).toEqual([]);
+  });
+
+  it('is [] before start(), once the hand is over, and after stop()', () => {
+    const seed = seedWithPartnerManilha();
+    const t = new LocalTransport({ seed, botDelayMs: 0, nextHandDelayMs: 60_000 });
+    let last: PlayerView | null = null;
+    t.onUpdate((u) => {
+      last = u.view;
+    });
+    expect(t.partnerManilhas()).toEqual([]);
+    t.start();
+    expect(t.partnerManilhas().length).toBeGreaterThan(0);
+    for (let i = 0; i < 500 && last !== null && (last as PlayerView).phase !== 'handOver'; i++) {
+      const view: PlayerView = last;
+      const action = view.legal.find((a) => a.type === 'play') ?? nonFoldAction(view);
+      if (action) t.send(action);
+      else vi.advanceTimersByTime(1);
+    }
+    expect((last as PlayerView | null)?.phase).toBe('handOver');
+    expect(t.partnerManilhas()).toEqual([]);
+    t.stop();
+    expect(t.partnerManilhas()).toEqual([]);
   });
 });

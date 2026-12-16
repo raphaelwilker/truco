@@ -3,7 +3,9 @@ import {
   createMatch,
   filterEvent,
   isLegal,
+  manilhaSuitsIn,
   mulberry32,
+  partnerOf,
   reduce,
   viewFor,
   type Action,
@@ -11,9 +13,11 @@ import {
   type MatchState,
   type Rng,
   type Seat,
+  type Suit,
   type Team,
 } from '@truco/engine';
 import { MATCH_CLOSED, type GameTransport, type GameUpdate, type SendResult } from './transport';
+import { isHandInProgress } from './handPhase';
 
 export interface LocalTransportOptions {
   seed: number;
@@ -28,6 +32,7 @@ const SEATS: Seat[] = [0, 1, 2, 3];
 /** Engine + bots running in the browser. Seat `humanSeat` is the human; every other seat is a bot. */
 export class LocalTransport implements GameTransport {
   private state: MatchState;
+  private started = false;
   private stopped = false;
   private startEvents: GameEvent[];
   private listeners: Array<(u: GameUpdate) => void> = [];
@@ -58,10 +63,22 @@ export class LocalTransport implements GameTransport {
   }
 
   start(): void {
+    this.started = true;
     const events = this.startEvents;
     this.startEvents = [];
     this.schedule();
     this.deliver(events);
+  }
+
+  /**
+   * Suits of the manilhas the human's partner (a bot) holds in the hand being played, for its signals; [] when no
+   * hand is in progress or on a mão de ferro (nobody sees their cards).
+   */
+  partnerManilhas(): Suit[] {
+    const { phase, hand } = this.state;
+    if (!this.started || this.stopped || !hand || hand.special === 'iron') return [];
+    if (!isHandInProgress(phase)) return [];
+    return manilhaSuitsIn(hand.hands[partnerOf(this.humanSeat)] ?? [], hand.vira);
   }
 
   send(action: Action): Promise<SendResult> {

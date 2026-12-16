@@ -18,14 +18,30 @@ interface Slot {
 
 const MAX_NAME = 12;
 
-/** Control characters, line/paragraph separators and bidi overrides/isolates (text-direction spoofing). */
-const UNSAFE_CHARS = /[\p{Cc}\u2028\u2029\u202A-\u202E\u2066-\u2069]/gu;
+/**
+ * Control characters, line/paragraph separators and format characters (\p{Cf}): bidi marks, overrides and isolates
+ * (text-direction spoofing), zero-width characters and the BOM. The zero-width joiner and the tag characters stay:
+ * they hold emoji sequences together (family emoji, rainbow and England flags).
+ */
+const UNSAFE_CHARS = /[\p{Cc}\u2028\u2029]|(?![\u200D\u{E0020}-\u{E007F}])\p{Cf}/gu;
+/** Any character that shows: not whitespace, control or format (which leaves the kept joiner and tags out). */
+const VISIBLE_CHAR = /[^\p{White_Space}\p{Cc}\p{Cf}]/u;
+
+/** `raw` without control, line-separator and format characters (names and chat text). */
+export function stripUnsafe(raw: string): string {
+  return String(raw ?? '').replace(UNSAFE_CHARS, '');
+}
+
+/** Whether `text` has at least one character that shows (so it is not blank or only invisible joiners and tags). */
+export function hasVisibleChar(text: string): boolean {
+  return VISIBLE_CHAR.test(text);
+}
 
 export function normalizeName(raw: string): string {
-  const clean = String(raw ?? '').replace(UNSAFE_CHARS, '').trim();
+  const clean = stripUnsafe(raw).trim();
   // Array.from counts code points, so a surrogate pair (emoji) is never split by the cut.
   const name = Array.from(clean).slice(0, MAX_NAME).join('').trim();
-  return name === '' ? DEFAULT_PLAYER_NAME : name;
+  return hasVisibleChar(name) ? name : DEFAULT_PLAYER_NAME;
 }
 
 const botName = (index: number): string => `Bot ${index + 1}`;
@@ -111,6 +127,11 @@ export class Room {
     this.slots[i]!.connected = connected;
     this.markIdleStartIfNowIdle(wasIdle);
     return i as Seat;
+  }
+
+  /** The name shown for `seat` ('' when empty). */
+  seatName(seat: Seat): string {
+    return this.slots[seat]?.name ?? '';
   }
 
   seatOf(token: string): Seat | null {

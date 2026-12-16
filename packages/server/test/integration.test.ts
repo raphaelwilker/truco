@@ -1,7 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { io as ioClient, type Socket } from 'socket.io-client';
-import { chooseAction, partnerOf, SEAT_COUNT, teamOf, type Action, type PlayerView, type Seat, type Special, type Team } from '@truco/engine';
-import type { GameUpdate, RoomStateMessage } from '@truco/protocol';
+import { describe, expect, it, vi } from 'vitest';
+import { chooseAction, partnerOf, SEAT_COUNT, teamOf, type Seat, type Special, type Team } from '@truco/engine';
+import type { GameUpdate } from '@truco/protocol';
 import { createGameServer, MAX_MESSAGE_BYTES } from '../src/net/createServer';
 import { MAX_CONNECTIONS_PER_IP, MAX_FAILED_ATTEMPTS_PER_MINUTE, MESSAGES_PER_SECOND } from '../src/net/gameServer';
 import {
@@ -21,140 +20,25 @@ import {
   INVALID_SESSION,
   ROOM_GONE,
 } from '../src/messages';
-import { sequenceShuffler } from './helpers';
+import {
+  autoPlay,
+  connect,
+  FULL_MATCH_TEST_TIMEOUT_MS,
+  lastState,
+  lastView,
+  MATCH_TIMEOUT_MS,
+  roomWith,
+  sleep,
+  startServer,
+  testClock,
+  waitFor,
+  type Client,
+} from './socketHarness';
 
-type AckResult = { ok: boolean; reason?: string; code?: string; token?: string; seat?: Seat };
-
-interface Client {
-  socket: Socket;
-  updates: GameUpdate[];
-  states: RoomStateMessage[];
-  /** Every message received, serialized, to look for leaked tokens. */
-  raw: string[];
-  disconnected: boolean;
-  emit(event: string, ...args: unknown[]): Promise<AckResult>;
-}
-
-const ACK_TIMEOUT_MS = 3000;
-/** Wait after a rate-limited action before retrying: just past the one-second message window. */
-const RATE_LIMIT_RETRY_MS = 1100;
-/** Matches with bots on a zero delay finish in well under this. */
-const MATCH_TIMEOUT_MS = 30_000;
-const FULL_MATCH_TEST_TIMEOUT_MS = 60_000;
 /** The name length named in the plan's review focus: far above the 100-character input limit. */
 const HUGE_NAME_LENGTH = 10_000;
 /** A short time limit, so an idle human runs out of time quickly. */
 const SHORT_TURN_TIMEOUT_MS = 50;
-
-const servers: Array<{ close(): Promise<void> }> = [];
-const clients: Client[] = [];
-
-afterEach(async () => {
-  for (const c of clients.splice(0)) c.socket.disconnect();
-  for (const s of servers.splice(0)) await s.close();
-});
-
-/** Real time plus an offset the test can move forward, so rate windows pass without waiting. */
-function testClock() {
-  let offset = 0;
-  return { now: () => Date.now() + offset, advance: (ms: number) => (offset += ms) };
-}
-
-function startServer(extra: Partial<Parameters<typeof createGameServer>[0]> = {}) {
-  const server = createGameServer({
-    port: 0,
-    corsOrigin: '*',
-    botDelayMs: 0,
-    nextHandDelayMs: 0,
-    partnerWaitMs: 0,
-    shuffler: sequenceShuffler(11),
-    ...extra,
-  });
-  servers.push(server);
-  return server;
-}
-
-async function connect(port: number, headers?: Record<string, string>): Promise<Client> {
-  const socket = ioClient(`http://localhost:${port}`, {
-    transports: ['websocket'],
-    forceNew: true,
-    reconnection: false,
-    extraHeaders: headers,
-  });
-  const c: Client = {
-    socket,
-    updates: [],
-    states: [],
-    raw: [],
-    disconnected: false,
-    emit: (event, ...args) => socket.timeout(ACK_TIMEOUT_MS).emitWithAck(event, ...args) as Promise<AckResult>,
-  };
-  socket.on('update', (u: GameUpdate) => {
-    c.updates.push(u);
-    c.raw.push(JSON.stringify(u));
-  });
-  socket.on('roomState', (s: RoomStateMessage) => {
-    c.states.push(s);
-    c.raw.push(JSON.stringify(s));
-  });
-  socket.on('disconnect', () => {
-    c.disconnected = true;
-  });
-  clients.push(c);
-  await new Promise<void>((resolve, reject) => {
-    socket.once('connect', () => resolve());
-    socket.once('connect_error', reject);
-  });
-  return c;
-}
-
-async function waitFor(pred: () => boolean, ms = 5000): Promise<void> {
-  const start = Date.now();
-  while (!pred()) {
-    if (Date.now() - start > ms) throw new Error('waitFor: condition never reached');
-    await new Promise((r) => setTimeout(r, 5));
-  }
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const lastState = (c: Client) => c.states[c.states.length - 1];
-const lastView = (c: Client) => c.updates[c.updates.length - 1]?.view;
-
-/** Room with a creator plus `others` more humans. */
-async function roomWith(port: number, others: number) {
-  const creator = await connect(port);
-  const created = await creator.emit('createRoom', { name: 'Ana' });
-  expect(created.ok).toBe(true);
-  const code = created.code!;
-  const acks: AckResult[] = [created];
-  const all = [creator];
-  for (let i = 0; i < others; i++) {
-    const c = await connect(port);
-    const a = await c.emit('joinRoom', { code, name: `P${i + 1}` });
-    acks.push(a);
-    all.push(c);
-  }
-  return { code, clients: all, acks };
-}
-
-/** Plays legal actions from `view.legal` (never `nextHand`, `requestBet` or `fold`). */
-function autoPlay(c: Client): void {
-  const pick = (v: PlayerView): Action | undefined =>
-    v.legal.find((a) => a.type === 'play' || a.type === 'playBlind') ??
-    v.legal.find((a) => a.type === 'respondBet' && a.response === 'accept') ??
-    v.legal.find((a) => a.type === 'decideEleven' && a.play);
-  const act = (v: PlayerView) => {
-    const a = pick(v);
-    if (!a) return;
-    c.emit('action', { action: a })
-      .then((r) => {
-        // Rate limited: try again with the latest view once the window has passed.
-        if (!r.ok && r.reason === TOO_MANY_MESSAGES) setTimeout(() => act(lastView(c)!), RATE_LIMIT_RETRY_MS);
-      })
-      .catch(() => undefined);
-  };
-  c.socket.on('update', (u: GameUpdate) => act(u.view));
-}
 
 /** Two humans (seats 0 and 1, both auto-playing) and two bots play one match to the end. */
 async function playMatchToTheEnd(port: number) {

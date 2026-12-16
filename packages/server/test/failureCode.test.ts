@@ -25,6 +25,11 @@ describe('failureCode', () => {
       'TOO_MANY_MESSAGES',
       'SERVER_FULL',
       'INTERNAL_ERROR',
+      'CHAT_TOO_FAST',
+      'INVALID_TEXT',
+      'SIGNAL_TOO_FAST',
+      'INVALID_SIGNAL',
+      'NO_HAND_IN_PROGRESS',
     ];
     expect(Object.keys(FAILURE_MESSAGES).sort()).toEqual([...all].sort());
     expect(new Set(Object.values(FAILURE_MESSAGES)).size).toBe(all.length);

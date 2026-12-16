@@ -42,3 +42,35 @@ export class SlidingWindowCounter {
     return kept;
   }
 }
+
+/**
+ * At most `limit` events per window for one person, counted both by seat token (which survives a reconnect) and by
+ * connection (which survives leaving and joining a lobby again, where a new token is handed out). An event is recorded
+ * only if both are under the limit.
+ */
+export class PerPersonLimiter {
+  private readonly counter: SlidingWindowCounter;
+
+  constructor(windowMs: number, private readonly limit: number, now: () => number) {
+    this.counter = new SlidingWindowCounter(windowMs, now);
+  }
+
+  tryRecord(socketId: string, token: string): boolean {
+    const keys = [tokenKey(token), socketKey(socketId)];
+    if (keys.some((key) => this.counter.count(key) >= this.limit)) return false;
+    for (const key of keys) this.counter.record(key);
+    return true;
+  }
+
+  /** The connection closed; its token's window stays, so reconnecting does not reset it. */
+  forgetSocket(socketId: string): void {
+    this.counter.delete(socketKey(socketId));
+  }
+
+  prune(): void {
+    this.counter.prune();
+  }
+}
+
+const tokenKey = (token: string): string => `token:${token}`;
+const socketKey = (socketId: string): string => `socket:${socketId}`;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SlidingWindowCounter } from '../src/net/rateLimit';
+import { PerPersonLimiter, SlidingWindowCounter } from '../src/net/rateLimit';
 
 describe('SlidingWindowCounter', () => {
   it('conta por chave dentro da janela e esquece o que expirou', () => {
@@ -35,5 +35,21 @@ describe('SlidingWindowCounter', () => {
     t = 20;
     c.prune();
     expect(c.count('y')).toBe(0);
+  });
+});
+
+describe('PerPersonLimiter', () => {
+  it('limita por token e por conexao; esquecer a conexao mantem o token', () => {
+    let now = 0;
+    const limiter = new PerPersonLimiter(1000, 1, () => now);
+    expect(limiter.tryRecord('s1', 't1')).toBe(true);
+    expect(limiter.tryRecord('s2', 't1')).toBe(false); // same token, new connection
+    expect(limiter.tryRecord('s1', 't2')).toBe(false); // same connection, new token
+    expect(limiter.tryRecord('s3', 't3')).toBe(true);
+    limiter.forgetSocket('s1');
+    expect(limiter.tryRecord('s4', 't1')).toBe(false);
+    now = 1000;
+    limiter.prune();
+    expect(limiter.tryRecord('s2', 't1')).toBe(true);
   });
 });

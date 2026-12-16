@@ -23,6 +23,13 @@ export const INVALID_ACTION = 'Ação inválida.';
 export const NOT_YOUR_SEAT = 'Ação de outro jogador.';
 export const ILLEGAL_MOVE = 'Jogada não permitida agora.';
 
+// Chat and signals
+export const INVALID_TEXT = 'A mensagem precisa ter de 1 a 200 caracteres.';
+export const CHAT_TOO_FAST = 'Calma: uma mensagem por segundo.';
+export const INVALID_SIGNAL = 'Sinal inválido.';
+export const SIGNAL_TOO_FAST = 'Aguarde um pouco para outro sinal.';
+export const NO_HAND_IN_PROGRESS = 'Não há mão em andamento.';
+
 // Input and limits
 export const INVALID_MESSAGE = 'Mensagem inválida.';
 export const FIELD_NAME = 'Nome';
@@ -46,6 +53,11 @@ export const FAILURE_MESSAGES: Record<Exclude<FailureCode, 'OTHER'>, string> = {
   TOO_MANY_MESSAGES,
   SERVER_FULL,
   INTERNAL_ERROR,
+  CHAT_TOO_FAST,
+  INVALID_TEXT,
+  SIGNAL_TOO_FAST,
+  INVALID_SIGNAL,
+  NO_HAND_IN_PROGRESS,
 };
 
 const CODES = new Map<string, FailureCode>(

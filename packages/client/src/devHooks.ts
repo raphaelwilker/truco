@@ -18,3 +18,8 @@ export function devCount(key: string): void {
 export function markScene(name: string): void {
   devExpose('__trucoScene', name);
 }
+
+/** Appends `entry` to a debug log (dev builds only; production keeps the log empty). */
+export function devLog<T>(log: T[], entry: T): void {
+  if (import.meta.env.DEV) log.push(entry);
+}

@@ -6,6 +6,7 @@ import { bigButton } from '../ui/bigButton';
 import { makeText } from '../ui/text';
 import type { TableSceneData } from './TableScene';
 import { devExpose } from '../devHooks';
+import { badgeLabel } from '../ui/badgeLabel';
 
 /** Lobby and online End scenes get the session that holds the seat; it outlives every scene. */
 export interface OnlineSceneData {
@@ -81,5 +82,12 @@ export function exposeSessionHooks(session: NetworkSession): void {
     room: () => session.lastRoom,
     seat: () => session.seat,
     drop: () => session.debugDropConnection(),
+  });
+  devExpose('__trucoChat', {
+    badge: () => badgeLabel(session.chat.unread),
+    open: () => session.chat.open,
+    // The lines as drawn by the open scene's chat panel (it renders them even while closed).
+    lines: () => [...(document.querySelector('[data-chat=list]')?.children ?? [])].map((c) => c.textContent ?? ''),
+    state: () => ({ unread: session.chat.unread, open: session.chat.open, messages: session.chat.messages.length }),
   });
 }

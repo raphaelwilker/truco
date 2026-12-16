@@ -23,9 +23,10 @@ import { isTensionMoment } from '../ui/tension';
 import { nextStakeLabel } from '../ui/stakeLabel';
 import { LOCAL_SEATS, identityAt, seatDisplay, type SeatDisplay } from '../ui/seatNames';
 import { PresenceStrip } from '../ui/PresenceStrip';
+import { TableSignals } from '../ui/TableSignals';
 import { exposeSessionHooks, untilShutdown, watchConnection } from './online';
 import type { RoomStateMessage } from '@truco/protocol';
-import { devExpose, markScene } from '../devHooks';
+import { devExpose, devLog, markScene } from '../devHooks';
 
 const SEATS: Seat[] = [0, 1, 2, 3];
 
@@ -70,7 +71,7 @@ export class TableScene extends Phaser.Scene {
   private presence: PresenceStrip | null = null;
   private sentLog: Action[] = [];
   /** Debug only: every `cardPlayed` event received (screen seats). */
-  private playedLog: Array<{ seat: Seat; card: unknown }> = [];
+  private playedLog: Array<{ seat: Seat; card: unknown; hand: number }> = [];
   private ending = false;
   /**
    * The match-over view has arrived: the transport is stopped at once, so a rematch dealt while the final
@@ -79,6 +80,8 @@ export class TableScene extends Phaser.Scene {
   private matchOver = false;
   /** Debug only: how many `handStarted` events this scene received. */
   private handsStarted = 0;
+  /** Partner signals: sent and received online, the bot partner's in the local match. */
+  private signals!: TableSignals;
 
   constructor() {
     super('Table');
@@ -86,6 +89,8 @@ export class TableScene extends Phaser.Scene {
 
   create(data?: TableSceneInput): void {
     const fast = isFastMode();
+    // Set before anything is built: Phaser reuses this instance, so a local match must not see the last online session.
+    this.session = data?.mode === 'online' ? data.session : null;
     if (fast) zeroDurations();
     this.queue = new EventQueue();
     this.latest = null;
@@ -108,7 +113,7 @@ export class TableScene extends Phaser.Scene {
       badges.set(seat, new SeatBadge(this, seat, p.x, p.y, identityAt(seats, seat)));
       hands.set(seat, new HandView(this, seat));
     }
-    const hud = new Hud(this);
+    const hud = new Hud(this, this.session);
     this.badges = badges;
     this.ctx = new TableContext(this, hands, hud, badges);
     this.buttons = new ActionButtons(this);
@@ -127,21 +132,22 @@ export class TableScene extends Phaser.Scene {
     if (data?.mode === 'online') {
       // The connection belongs to the session: stop() on this transport only detaches its listeners.
       this.transport = data.transport;
-      this.session = data.session;
+      this.signals = TableSignals.online(this, data.session, () => this.handsStarted);
       this.watchRoom(data.session);
     } else {
-      this.session = null;
-      this.transport = new LocalTransport({
+      const local = new LocalTransport({
         seed: data?.seed ?? newMatchSeed(),
         initialScores: initialScoresFromUrl(),
         ...(fast ? { botDelayMs: 0, nextHandDelayMs: 0 } : {}),
       });
+      this.transport = local;
+      this.signals = TableSignals.local(this, local);
     }
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.teardown());
     this.transport.onUpdate((u) => {
       if (this.ending || this.matchOver) return;
       this.handsStarted += u.events.filter((e) => e.type === 'handStarted').length;
-      if (import.meta.env.DEV) for (const e of u.events) if (e.type === 'cardPlayed') this.playedLog.push({ seat: e.seat, card: e.card });
+      for (const e of u.events) if (e.type === 'cardPlayed') devLog(this.playedLog, { seat: e.seat, card: e.card, hand: this.handsStarted });
       this.latest = u.view;
       this.awaitingUpdate = false;
       // Events drive the screen one by one; the view only gates input and reconciles at idle.
@@ -157,6 +163,7 @@ export class TableScene extends Phaser.Scene {
       }
       if (!this.queue.busy) this.settle();
       else this.refreshInput();
+      this.refreshSignals();
     });
     this.exposeDebug();
     markScene('Table');
@@ -197,11 +204,17 @@ export class TableScene extends Phaser.Scene {
         for (const [seat, badge] of this.badges) badge.setIdentity(identityAt(seats, seat));
       }
       presence.update(room, viewer);
+      this.refreshSignals();
     };
     if (session.lastRoom) onRoom(session.lastRoom);
     untilShutdown(this, session.onRoomState(onRoom));
     watchConnection(this, session);
     exposeSessionHooks(session);
+  }
+
+  /** Online: the signal button follows the latest view, the room and the end of the match. */
+  private refreshSignals(): void {
+    this.signals.refresh(this.latest, this.ending || this.matchOver);
   }
 
   /** Tense music at decisive moments (12-point hand, a team that could reach 12, a team at 9+), calm otherwise. */
@@ -346,6 +359,7 @@ export class TableScene extends Phaser.Scene {
       seats: () => ({ names: this.seats.names, bots: this.seats.bots }),
       played: () => this.playedLog,
       presence: () => this.presence?.shown ?? '',
+      signals: () => this.signals.debug(),
     });
   }
 }

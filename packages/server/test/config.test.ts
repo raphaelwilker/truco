@@ -46,4 +46,13 @@ describe('readConfig (main.ts)', () => {
   it('PORT invalida lanca', () => {
     expect(() => readConfig({ PORT: 'abc' })).toThrow(/PORT/);
   });
+  it('BOT_SIGNAL_SPACING_MS opcional: inteiro de 0 a 60000', () => {
+    expect(readConfig({})).not.toHaveProperty('botSignalSpacingMs');
+    expect(readConfig({ BOT_SIGNAL_SPACING_MS: '0' }).botSignalSpacingMs).toBe(0);
+    expect(readConfig({ BOT_SIGNAL_SPACING_MS: '1200' }).botSignalSpacingMs).toBe(1200);
+    expect(readConfig({ BOT_SIGNAL_SPACING_MS: '60000' }).botSignalSpacingMs).toBe(60000);
+  });
+  it.each(['-1', '60001', '1.5', 'x'])('BOT_SIGNAL_SPACING_MS=%s lanca nomeando a variavel', (raw) => {
+    expect(() => readConfig({ BOT_SIGNAL_SPACING_MS: raw })).toThrow(`BOT_SIGNAL_SPACING_MS inválido: ${raw}`);
+  });
 });

@@ -4,6 +4,8 @@ import { fieldTooLong, INVALID_MESSAGE, invalidField } from '../messages';
 export const MAX_NAME_INPUT = 100;
 export const MAX_CODE_INPUT = 16;
 export const MAX_TOKEN_INPUT = 100;
+/** Longest raw chat text accepted (UTF-16 units); after cleaning it must also fit 200 code points. */
+export const MAX_CHAT_INPUT = 1000;
 
 /** Rejected client input; its message goes back to the client as the ack reason. */
 export class BadInput extends Error {}
