@@ -3,9 +3,13 @@ import { STAGE } from '../layout';
 import type { NetworkSession } from '../network/NetworkSession';
 import { untilShutdown } from '../scenes/online';
 import { FONT } from './text';
+import { CHAT_MAX_CHARS, capCodePoints } from './chatText';
 
-/** Same as the server's limit. */
-export const CHAT_MAX_LENGTH = 200;
+/**
+ * HTML `maxLength` counts UTF-16 units (an emoji is 2), so it is only a safety net: the real cap is
+ * CHAT_MAX_CHARS code points, as on the server, applied on every input.
+ */
+const INPUT_MAX_LENGTH = CHAT_MAX_CHARS * 2;
 /** Over the table, below the "Reconectando…" overlay. */
 const DEPTH = 800;
 const WIDTH = 640;
@@ -27,6 +31,10 @@ export class ChatPanel {
   private opened = false;
   private destroyed = false;
   private readonly unsubscribe: Array<() => void> = [];
+  /** Esc closes the chat wherever the focus is (listened to only while open). */
+  private readonly onKey = (e: KeyboardEvent): void => {
+    if (e.key === 'Escape') this.close();
+  };
 
   constructor(
     private readonly scene: Phaser.Scene,
@@ -72,7 +80,7 @@ export class ChatPanel {
     const row = el('div', { display: 'flex', gap: '10px', marginTop: '12px' });
     this.input = document.createElement('input');
     this.input.type = 'text';
-    this.input.maxLength = CHAT_MAX_LENGTH;
+    this.input.maxLength = INPUT_MAX_LENGTH;
     this.input.placeholder = 'Escreva uma mensagem';
     this.input.autocomplete = 'off';
     this.input.id = 'truco-chat-input';
@@ -89,10 +97,14 @@ export class ChatPanel {
       outline: 'none',
     } satisfies Partial<CSSStyleDeclaration>);
     this.input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') void this.send();
-      else if (e.key === 'Escape') this.close();
+      // Enter while an IME is composing only confirms the composition.
+      if (e.key === 'Enter' && !e.isComposing) void this.send();
     });
-    this.input.addEventListener('input', () => this.showError(''));
+    this.input.addEventListener('input', () => {
+      const capped = capCodePoints(this.input.value, CHAT_MAX_CHARS);
+      if (capped !== this.input.value) this.input.value = capped;
+      this.showError('');
+    });
     this.sendButton = button('Enviar', { background: '#e39a1c', fontSize: '18px', padding: '0 20px' });
     this.sendButton.id = 'truco-chat-send';
     this.sendButton.addEventListener('click', () => void this.send());
@@ -132,6 +144,7 @@ export class ChatPanel {
     if (this.opened) this.session.chat.setOpen(false);
     this.opened = false;
     for (const off of this.unsubscribe) off();
+    document.removeEventListener('keydown', this.onKey);
     this.blocker.destroy();
     this.dom.destroy();
   }
@@ -142,6 +155,7 @@ export class ChatPanel {
     this.blocker.setVisible(true).setInteractive();
     this.dom.setVisible(true);
     this.session.chat.setOpen(true);
+    document.addEventListener('keydown', this.onKey);
     this.renderList();
     this.input.focus();
   }
@@ -152,6 +166,7 @@ export class ChatPanel {
     this.blocker.setVisible(false).disableInteractive();
     this.dom.setVisible(false);
     this.input.blur();
+    document.removeEventListener('keydown', this.onKey);
     this.session.chat.setOpen(false);
   }
 
@@ -171,7 +186,7 @@ export class ChatPanel {
   }
 
   private async send(): Promise<void> {
-    const text = this.input.value.trim();
+    const text = capCodePoints(this.input.value, CHAT_MAX_CHARS).trim();
     if (this.sending || text === '') return;
     this.sending = true;
     this.sendButton.disabled = true;

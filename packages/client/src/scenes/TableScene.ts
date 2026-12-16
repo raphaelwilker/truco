@@ -25,6 +25,7 @@ import { LOCAL_SEATS, identityAt, seatDisplay, type SeatDisplay } from '../ui/se
 import { PresenceStrip } from '../ui/PresenceStrip';
 import { SignalBubble } from '../ui/SignalBubble';
 import { SignalPanel } from '../ui/SignalPanel';
+import { isFromPartner } from '../ui/signalFaces';
 import { makeText } from '../ui/text';
 import { exposeSessionHooks, untilShutdown, watchConnection } from './online';
 import type { RoomStateMessage, SignalMessage } from '@truco/protocol';
@@ -77,7 +78,7 @@ export class TableScene extends Phaser.Scene {
   private presence: PresenceStrip | null = null;
   private sentLog: Action[] = [];
   /** Debug only: every `cardPlayed` event received (screen seats). */
-  private playedLog: Array<{ seat: Seat; card: unknown }> = [];
+  private playedLog: Array<{ seat: Seat; card: unknown; hand: number }> = [];
   private ending = false;
   /**
    * The match-over view has arrived: the transport is stopped at once, so a rematch dealt while the final
@@ -94,8 +95,8 @@ export class TableScene extends Phaser.Scene {
   private botSignals: Phaser.Time.TimerEvent[] = [];
   /** Online only: why the last signal was refused, shown briefly. */
   private signalNotice: Phaser.GameObjects.Text | null = null;
-  /** Debug only: every signal received online (server seats). */
-  private signalLog: SignalMessage[] = [];
+  /** Debug only: every signal received online (server seats), with the hand (handsStarted) it came in. */
+  private signalLog: Array<SignalMessage & { hand: number }> = [];
 
   constructor() {
     super('Table');
@@ -166,7 +167,7 @@ export class TableScene extends Phaser.Scene {
     this.transport.onUpdate((u) => {
       if (this.ending || this.matchOver) return;
       this.handsStarted += u.events.filter((e) => e.type === 'handStarted').length;
-      if (import.meta.env.DEV) for (const e of u.events) if (e.type === 'cardPlayed') this.playedLog.push({ seat: e.seat, card: e.card });
+      if (import.meta.env.DEV) for (const e of u.events) if (e.type === 'cardPlayed') this.playedLog.push({ seat: e.seat, card: e.card, hand: this.handsStarted });
       this.latest = u.view;
       this.awaitingUpdate = false;
       // Events drive the screen one by one; the view only gates input and reconciles at idle.
@@ -248,16 +249,23 @@ export class TableScene extends Phaser.Scene {
       });
     });
     const onSignal = (m: SignalMessage): void => {
-      if (import.meta.env.DEV) this.signalLog.push(m);
+      if (!isFromPartner(m, session.seat)) return;
+      if (import.meta.env.DEV) this.signalLog.push({ ...m, hand: this.handsStarted });
       this.signalBubble.show(m.suit);
     };
-    untilShutdown(this, session.onSignal(onSignal));
+    untilShutdown(
+      this,
+      session.onSignal(onSignal),
+      session.onStatus(() => this.refreshSignals()),
+      session.onDisconnect(() => this.refreshSignals()),
+    );
     this.refreshSignals();
   }
 
   /**
    * Online: signals are on while a hand is being played (or decided, on a mão de onze) and the partner is a
-   * connected human (a bot partner signals by itself; a dropped one would get nothing).
+   * connected human (a bot partner signals by itself; a dropped one would get nothing), and this player's own
+   * connection is up.
    */
   private refreshSignals(): void {
     const panel = this.signalPanel;
@@ -267,7 +275,8 @@ export class TableScene extends Phaser.Scene {
     const inHand = phase === 'inHand' || phase === 'elevenDecision';
     const partner = session.seat === null ? undefined : session.lastRoom?.seats[partnerOf(session.seat)];
     const partnerHere = partner?.kind === 'human' && partner.connected;
-    panel.setEnabled(inHand && partnerHere && !this.ending && !this.matchOver);
+    const online = session.status.kind === 'online' && session.connected;
+    panel.setEnabled(inHand && partnerHere && online && !this.ending && !this.matchOver);
   }
 
   /**
