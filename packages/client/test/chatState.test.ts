@@ -42,15 +42,18 @@ describe('ChatState unread count', () => {
     expect(c.messages.map((m) => m.text)).toEqual(['h1', 'h2', 'h3']);
   });
 
+  it('keeps 50 messages, as the server', () => {
+    expect(CHAT_HISTORY_LIMIT).toBe(50);
+  });
+
   it('keeps only the newest messages', () => {
     const c = new ChatState();
     for (let i = 0; i < CHAT_HISTORY_LIMIT + 5; i++) c.receive(msg(`m${i}`));
-    expect(CHAT_HISTORY_LIMIT).toBe(50);
-    expect(c.messages).toHaveLength(50);
+    expect(c.messages).toHaveLength(CHAT_HISTORY_LIMIT);
     expect(c.messages[0]!.text).toBe('m5');
-    expect(c.messages[49]!.text).toBe(`m${CHAT_HISTORY_LIMIT + 4}`);
-    c.setHistory(Array.from({ length: 60 }, (_, i) => msg(`h${i}`)));
-    expect(c.messages).toHaveLength(50);
+    expect(c.messages.at(-1)!.text).toBe(`m${CHAT_HISTORY_LIMIT + 4}`);
+    c.setHistory(Array.from({ length: CHAT_HISTORY_LIMIT + 10 }, (_, i) => msg(`h${i}`)));
+    expect(c.messages).toHaveLength(CHAT_HISTORY_LIMIT);
     expect(c.messages[0]!.text).toBe('h10');
   });
 

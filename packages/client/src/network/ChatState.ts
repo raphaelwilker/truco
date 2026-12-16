@@ -16,14 +16,15 @@ export class ChatState {
 
   /** The room's recent chat (after entering or rejoining): replaces the list; never counted as unread. */
   setHistory(messages: ChatMessage[]): void {
-    this.messages.splice(0, this.messages.length, ...messages.slice(-CHAT_HISTORY_LIMIT));
+    this.messages.splice(0, this.messages.length, ...messages);
+    this.keepNewest();
     this.changes.emit();
   }
 
   /** A new line: counted as unread only when someone else sent it and the chat is closed. */
   receive(m: ChatMessage): void {
     this.messages.push(m);
-    if (this.messages.length > CHAT_HISTORY_LIMIT) this.messages.splice(0, this.messages.length - CHAT_HISTORY_LIMIT);
+    this.keepNewest();
     if (!m.mine && !this.open) this.unread++;
     this.changes.emit();
   }
@@ -45,5 +46,11 @@ export class ChatState {
 
   onChange(cb: () => void): () => void {
     return this.changes.add(cb);
+  }
+
+  /** Drops the oldest messages beyond CHAT_HISTORY_LIMIT. */
+  private keepNewest(): void {
+    const extra = this.messages.length - CHAT_HISTORY_LIMIT;
+    if (extra > 0) this.messages.splice(0, extra);
   }
 }

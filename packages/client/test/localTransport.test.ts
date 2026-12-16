@@ -196,24 +196,25 @@ describe('LocalTransport.partnerManilhas', () => {
     const hand = createMatch({ seed, initialScores }).state.hand!;
     return manilhaSuitsIn(hand.hands[2]!, hand.vira);
   };
-  /** A seed whose first hand gives the partner at least one manilha (so the check cannot pass with `[]`). */
-  const seedWithPartnerManilha = (initialScores?: [number, number]): number => {
-    for (let seed = 1; seed < 500; seed++) if (firstHandPartnerManilhas(seed, initialScores).length > 0) return seed;
+  /** The first seed (bounded search) whose first hand matches `wanted`. */
+  const findSeed = (wanted: (seed: number) => boolean): number => {
+    for (let seed = 1; seed < 500; seed++) if (wanted(seed)) return seed;
     throw new Error('no seed found');
   };
+  /** A seed whose first hand gives the partner at least one manilha (so the check cannot pass with `[]`). */
+  const seedWithPartnerManilha = (initialScores?: [number, number]): number =>
+    findSeed((seed) => firstHandPartnerManilhas(seed, initialScores).length > 0);
 
   it("returns the suits of the partner's manilhas in the current hand", () => {
     const seed = seedWithPartnerManilha();
     const expected = firstHandPartnerManilhas(seed);
-    expect(expected.length).toBeGreaterThan(0);
     const t = new LocalTransport({ seed, botDelayMs: 0 });
     t.start();
     expect(t.partnerManilhas()).toEqual(expected);
   });
 
   it('is [] for a hand where the partner holds no manilha', () => {
-    let seed = 1;
-    while (firstHandPartnerManilhas(seed).length > 0) seed++;
+    const seed = findSeed((s) => firstHandPartnerManilhas(s).length === 0);
     const t = new LocalTransport({ seed, botDelayMs: 0 });
     t.start();
     expect(t.partnerManilhas()).toEqual([]);

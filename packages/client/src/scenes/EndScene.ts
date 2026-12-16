@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import type { Team } from '@truco/engine';
-import { STAGE } from '../layout';
+import { CHAT_ICON, STAGE } from '../layout';
 import { isFastMode, newMatchSeed } from '../session';
 import { displayScore } from '../ui/score';
 import { TEAM_COLOR } from '../ui/Hud';
@@ -59,7 +59,7 @@ export class EndScene extends Phaser.Scene {
     let leaving = false;
     let controls: Phaser.GameObjects.GameObject[] = [];
     const status = makeText(this, cx, 685, '', 18, '#ffb4a8');
-    new ChatButton(this, 1234, 46, session);
+    new ChatButton(this, CHAT_ICON.x, CHAT_ICON.y, session);
     // The result stays up a moment even when the rematch has already been dealt (a slower player's table).
     const shownUntil = this.time.now + (isFastMode() ? 0 : MIN_RESULT_MS);
     const toTable = (): void => {
