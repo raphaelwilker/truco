@@ -1,17 +1,17 @@
 import type { Seat } from '@truco/engine';
 import type { ChatMessage } from '@truco/protocol';
-import { stripUnsafe } from './Room';
+import { hasVisibleChar, stripUnsafe } from './Room';
 
 /** Messages a room keeps (older ones are dropped). */
 export const CHAT_HISTORY_SIZE = 50;
 /** Longest chat text, in code points (an emoji counts as one). */
 export const MAX_CHAT_TEXT = 200;
 
-/** Chat text as stored and sent: unsafe characters removed, trimmed, 1..MAX_CHAT_TEXT code points; null if not. */
+/** Chat text as stored and sent: unsafe characters removed, trimmed, something visible, at most MAX_CHAT_TEXT code points; null if not. */
 export function cleanChatText(raw: string): string | null {
   const text = stripUnsafe(raw).trim();
   const length = Array.from(text).length;
-  return length === 0 || length > MAX_CHAT_TEXT ? null : text;
+  return !hasVisibleChar(text) || length > MAX_CHAT_TEXT ? null : text;
 }
 
 export interface ChatEntry {

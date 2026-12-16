@@ -98,11 +98,28 @@ describe('chat da sala', () => {
     const server = startServer({ now: clock.now });
     const { clients: cs } = await roomWith(server.port, 1);
     const [a, b] = cs as [Client, Client];
-    expect(await a.emit('chat', { text: 'a\u200Eb\u200Fc\u061Cd\u200Be\u200Cf\u200Dg\uFEFFh\u2060i' })).toEqual(ok);
+    expect(await a.emit('chat', { text: 'a\u200Eb\u200Fc\u061Cd\u200Be\u200Cfg\uFEFFh\u2060i' })).toEqual(ok);
     clock.advance(CHAT_WINDOW_PASSED_MS);
     expect(await a.emit('chat', { text: '\u200E\u200F\u061C\u200B\u200C\u200D\uFEFF \u2060' })).toEqual(fail(INVALID_TEXT));
     await waitFor(() => b.chats.length === 1);
     expect(b.chats[0]!.text).toBe('abcdefghi');
+  });
+
+  it('emoji com ZWJ e com tags chegam inteiros; so ZWJ e outros invisiveis viram INVALID_TEXT', async () => {
+    const clock = testClock();
+    const server = startServer({ now: clock.now });
+    const { clients: cs } = await roomWith(server.port, 1);
+    const [a, b] = cs as [Client, Client];
+    const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}';
+    const rainbow = '\u{1F3F3}\uFE0F\u200D\u{1F308}';
+    const england = '\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}';
+    expect(await a.emit('chat', { text: `${family} ${rainbow} ${england}` })).toEqual(ok);
+    clock.advance(CHAT_WINDOW_PASSED_MS);
+    for (const text of ['\u200D\u200D', '\u200D \u200B', '\u{E0067}\u{E007F}']) {
+      expect(await a.emit('chat', { text })).toEqual(fail(INVALID_TEXT));
+    }
+    await waitFor(() => b.chats.length === 1);
+    expect(b.chats[0]!.text).toBe(`${family} ${rainbow} ${england}`);
   });
 
   it('sair e entrar de novo no lobby pela mesma conexao nao renova o limite', async () => {
