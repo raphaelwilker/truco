@@ -59,7 +59,10 @@ export class ChatPanel {
       .rectangle(STAGE.width / 2, STAGE.height / 2, STAGE.width, STAGE.height, 0x000000, 0.6)
       .setDepth(DEPTH.chatPanel)
       .setVisible(false);
-    this.blocker.on('pointerdown', () => this.close());
+    this.blocker.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      // Phaser also sees clicks that land on the HTML panel above the canvas: those must not close the chat.
+      if (!this.clickedInsidePanel(pointer)) this.close();
+    });
 
     const panel = el('div', {
       width: `${WIDTH}px`,
@@ -109,6 +112,11 @@ export class ChatPanel {
     document.removeEventListener('keydown', this.onKey);
     this.blocker.destroy();
     this.dom.destroy();
+  }
+
+  private clickedInsidePanel(pointer: Phaser.Input.Pointer): boolean {
+    const target = pointer.event?.target;
+    return target instanceof Node && this.dom.node.contains(target);
   }
 
   /** Title and "Fechar". */
